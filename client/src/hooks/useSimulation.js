@@ -112,6 +112,8 @@ export function useSimulation() {
     completedStations: [],
     doorsOpen: false,
     doorTimerS: 0,
+    driverOnPlatform: false,
+    stationTimeRemainingS: 95,
     redSignalAlert: null,
     input: { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false },
     weather: WEATHER_CONDITIONS.DRY,
@@ -162,6 +164,17 @@ export function useSimulation() {
               if (sim.doorTimerS <= 0) {
                 sim.doorsOpen = false;
                 sim.doorTimerS = 0;
+              }
+            }
+
+            // Countdown timer to reach next required station
+            const nextReqStn = getNextRequiredStation(sim.train.positionM, sim.completedStations);
+            if (nextReqStn && !sim.driverOnPlatform) {
+              sim.stationTimeRemainingS = Math.max(0, sim.stationTimeRemainingS - DT);
+              if (sim.stationTimeRemainingS <= 0) {
+                sim.missionFailed = true;
+                sim.missionFailReason = `TIME EXPIRED — LATE TO ${nextReqStn.name.toUpperCase()}`;
+                sim.train = { ...sim.train, speedMs: 0, accelerationMs2: 0 };
               }
             }
 
@@ -321,6 +334,8 @@ export function useSimulation() {
             ),
             nextStation: getNextRequiredStation(sim.train.positionM, sim.completedStations),
             doorsOpen: sim.doorsOpen,
+            driverOnPlatform: sim.driverOnPlatform,
+            stationTimeRemainingS: Math.ceil(sim.stationTimeRemainingS),
             forces: latestResult?.forces || { fThrottle: 0, mu: 0.35 },
             track: latestResult?.track || { gradePct: 0 },
             signals,
@@ -375,11 +390,25 @@ export function useSimulation() {
     } else {
       const sim = localRef.current;
       const stn = checkStationStop(sim.train.positionM, sim.train.speedMs, sim.completedStations, sim.doorsOpen);
-      if (stn && stn.stopped && !stn.completed) {
+      if (stn && stn.stopped) {
         sim.doorsOpen = true;
-        sim.doorTimerS = 3.0;
-        sim.completedStations = [...sim.completedStations, stn.id];
+        sim.doorTimerS = 3.5;
+        sim.driverOnPlatform = true;
+        if (!sim.completedStations.includes(stn.id)) {
+          sim.completedStations = [...sim.completedStations, stn.id];
+          sim.stationTimeRemainingS = 110; // Time budget for next station
+        }
       }
+    }
+  }, []);
+
+  const exitPlatformAndDepart = useCallback(() => {
+    if (hasElectronIPC()) {
+      window.signallockIPC.exitPlatform();
+    } else {
+      const sim = localRef.current;
+      sim.driverOnPlatform = false;
+      sim.doorsOpen = false;
     }
   }, []);
 
@@ -440,6 +469,8 @@ export function useSimulation() {
       localRef.current.completedStations = [];
       localRef.current.doorsOpen = false;
       localRef.current.doorTimerS = 0;
+      localRef.current.driverOnPlatform = false;
+      localRef.current.stationTimeRemainingS = 95;
       localRef.current.redSignalAlert = null;
       localRef.current.input = cleanInput;
       localRef.current.incidents = [];
@@ -458,6 +489,7 @@ export function useSimulation() {
     armLaneSwitch,
     setPlatformChoice,
     openStationDoors,
+    exitPlatformAndDepart,
     setWeather,
     toggleIncident,
     togglePause,

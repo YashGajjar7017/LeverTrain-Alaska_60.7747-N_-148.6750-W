@@ -3,6 +3,7 @@ import { ASPECTS, WEATHER_CONDITIONS, DEFAULT_TRAIN_SPEC } from '@signallock/sha
 import { useSimulation } from './hooks/useSimulation';
 import TopDownGameCanvas from './components/TopDownGameCanvas';
 import SideDrivingCanvas from './components/SideDrivingCanvas';
+import StationPlatformView from './components/StationPlatformView';
 import { soundEngine } from './utils/soundEngine';
 
 export default function App() {
@@ -14,6 +15,7 @@ export default function App() {
     armLaneSwitch,
     setPlatformChoice,
     openStationDoors,
+    exitPlatformAndDepart,
     setWeather,
     reset,
   } = useSimulation();
@@ -22,6 +24,7 @@ export default function App() {
   const [headlightOn, setHeadlightOn] = useState(true);
   const [hornActive, setHornActive] = useState(false);
   const [handbrakeOn, setHandbrakeOn] = useState(false);
+  const [lookYaw, setLookYaw] = useState(0); // -1 (left) .. +1 (right) when on platform
   const prevSpadCount = useRef(0);
   const prevAspect = useRef(null);
   const prevDerailed = useRef(false);
@@ -70,8 +73,32 @@ export default function App() {
         return;
       }
       if (k === 'e' && !e.repeat) {
-        openStationDoors();
+        if (telemetry?.driverOnPlatform) {
+          exitPlatformAndDepart();
+        } else {
+          setLookYaw(0);
+          openStationDoors();
+        }
         return;
+      }
+      if (telemetry?.driverOnPlatform) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          setLookYaw((y) => Math.max(-1, Number((y - 0.25).toFixed(2))));
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          setLookYaw((y) => Math.min(1, Number((y + 0.25).toFixed(2))));
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          exitPlatformAndDepart();
+          setHandbrakeOn(false);
+          updateInput({ throttleNotch: 8, brakeCommand: 0, emergencyBrake: false });
+          return;
+        }
       }
       if (k === 'b' && !e.repeat) {
         const nextHb = !handbrakeOn;
@@ -141,7 +168,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [input, handbrakeOn, updateInput, armLaneSwitch, setPlatformChoice, openStationDoors, reset]);
+  }, [input, handbrakeOn, telemetry?.driverOnPlatform, updateInput, armLaneSwitch, setPlatformChoice, openStationDoors, exitPlatformAndDepart, reset]);
 
   const speedKmh = (telemetry?.train?.speedMs || 0) * 3.6;
   const fThrottle = telemetry?.forces?.fThrottle || 0;
@@ -158,6 +185,8 @@ export default function App() {
   const opposingDistM = telemetry?.nearestOpposingM;
   const stationStop = telemetry?.stationStop;
   const nextStation = telemetry?.nextStation;
+  const driverOnPlatform = Boolean(telemetry?.driverOnPlatform);
+  const timeLeftS = telemetry?.stationTimeRemainingS ?? 95;
 
   const isRed = aspect === ASPECTS.RED || Boolean(redSignalAlert);
   const isYellow = aspect === ASPECTS.YELLOW || aspect === ASPECTS.DOUBLE_YELLOW;
@@ -165,7 +194,9 @@ export default function App() {
 
   return (
     <div className="game-viewport">
-      {viewMode === 'TOP' ? (
+      {driverOnPlatform ? (
+        <StationPlatformView telemetry={telemetry} lookYaw={lookYaw} />
+      ) : viewMode === 'TOP' ? (
         <TopDownGameCanvas
           telemetry={telemetry}
           headlightOn={headlightOn}
@@ -231,8 +262,8 @@ export default function App() {
           SIGNAL: {nextDistM}m • POS {((telemetry?.train?.positionM || 0) / 1000).toFixed(2)}km
         </span>
         {nextStation && (
-          <span style={{ fontSize: '0.78rem', color: '#7dd3fc' }}>
-            NEXT STN: {nextStation.name} ({(nextStation.distanceM / 1000).toFixed(2)} km)
+          <span style={{ fontSize: '0.78rem', color: timeLeftS <= 15 ? '#fca5a5' : '#7dd3fc' }}>
+            NEXT STN: {nextStation.name} ({(nextStation.distanceM / 1000).toFixed(2)} km) • TIME: {timeLeftS}s
           </span>
         )}
         {aheadDistM !== null && aheadDistM !== undefined && (

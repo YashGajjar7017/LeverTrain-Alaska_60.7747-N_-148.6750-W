@@ -88,6 +88,8 @@ let missionFailReason = null;
 let completedStations = [];
 let doorsOpen = false;
 let doorTimerS = 0;
+let driverOnPlatform = false;
+let stationTimeRemainingS = 95;
 let redSignalAlert = null;
 
 let input = {
@@ -134,6 +136,16 @@ function tick() {
           if (doorTimerS <= 0) {
             doorsOpen = false;
             doorTimerS = 0;
+          }
+        }
+
+        const nextReqStn = getNextRequiredStation(trainState.positionM, completedStations);
+        if (nextReqStn && !driverOnPlatform) {
+          stationTimeRemainingS = Math.max(0, stationTimeRemainingS - DT);
+          if (stationTimeRemainingS <= 0) {
+            missionFailed = true;
+            missionFailReason = `TIME EXPIRED — LATE TO ${nextReqStn.name.toUpperCase()}`;
+            trainState = { ...trainState, speedMs: 0, accelerationMs2: 0 };
           }
         }
 
@@ -287,6 +299,8 @@ function tick() {
             stationStop: checkStationStop(trainState.positionM, trainState.speedMs, completedStations, doorsOpen),
             nextStation: getNextRequiredStation(trainState.positionM, completedStations),
             doorsOpen,
+            driverOnPlatform,
+            stationTimeRemainingS: Math.ceil(stationTimeRemainingS),
             forces: latestResult?.forces || { fThrottle: 0, mu: 0.35 },
             track: latestResult?.track || { gradePct: 0 },
             signals,
@@ -320,11 +334,20 @@ parentPort.on('message', (msg) => {
     }
     case 'openDoors': {
       const stn = checkStationStop(trainState.positionM, trainState.speedMs, completedStations, doorsOpen);
-      if (stn && stn.stopped && !stn.completed) {
+      if (stn && stn.stopped) {
         doorsOpen = true;
-        doorTimerS = 3.0;
-        completedStations = [...completedStations, stn.id];
+        doorTimerS = 3.5;
+        driverOnPlatform = true;
+        if (!completedStations.includes(stn.id)) {
+          completedStations = [...completedStations, stn.id];
+          stationTimeRemainingS = 110;
+        }
       }
+      break;
+    }
+    case 'exitPlatform': {
+      driverOnPlatform = false;
+      doorsOpen = false;
       break;
     }
     case 'weather':
@@ -353,6 +376,8 @@ parentPort.on('message', (msg) => {
       completedStations = [];
       doorsOpen = false;
       doorTimerS = 0;
+      driverOnPlatform = false;
+      stationTimeRemainingS = 95;
       redSignalAlert = null;
       input = { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false };
       spadEvents = [];

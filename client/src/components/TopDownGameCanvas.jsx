@@ -157,14 +157,11 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
       const doorsOpen = Boolean(tel?.doorsOpen);
       const stationStop = tel?.stationStop;
 
-      // Smooth camera pan toward platform when stopped at station, smoothly returns when departing
-      const targetCamX = stationStop && (stationStop.stopped || doorsOpen) && speedMs < 0.8 ? 65 : 0;
-      st.camOffsetX += (targetCamX - st.camOffsetX) * 0.06;
-
+      // Keep world centered & rock-solid (driver steps onto StationPlatformView when 'E' is pressed)
       const pxPerM = 2.9;
       const noseScreenY = height * 0.58;
       const worldToY = (m) => noseScreenY - (m - trainPosM) * pxPerM;
-      const centerX = width * 0.5 + st.camOffsetX;
+      const centerX = width * 0.5;
       const laneToX = (laneVal, m) =>
         centerX + (laneVal * 2 - 1) * TRACK_HALF_GAP_PX + (laneVal < 0.5 ? getPlatformOffsetPx(m, platformChoice) : 0);
 
@@ -175,9 +172,9 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
       if (terrainPattern) {
         ctx.save();
         const scrollPx = (trainPosM * pxPerM) % terrainImg.height;
-        ctx.translate(st.camOffsetX * 0.4, scrollPx);
+        ctx.translate(0, scrollPx);
         ctx.fillStyle = terrainPattern;
-        ctx.fillRect(-100, -terrainImg.height, width + 200, height + terrainImg.height * 2);
+        ctx.fillRect(0, -terrainImg.height, width, height + terrainImg.height * 2);
         ctx.restore();
         ctx.fillStyle = 'rgba(7, 11, 20, 0.28)';
         ctx.fillRect(0, 0, width, height);
@@ -236,7 +233,7 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
       drawTrack(centerX - TRACK_HALF_GAP_PX);
       drawTrack(centerX + TRACK_HALF_GAP_PX);
 
-      // 4. 4-Track Station Split Lanes (P1..P4) + Parked Trains on Non-Assigned Tracks
+      // 4. 4-Track Station Split Lanes (P1..P4) with real ballast, sleepers & double rails
       VERTICAL_SLICE_CORRIDOR.stations.forEach((stn) => {
         if (!stn.requiredStop || !stn.splitStartM) return;
         const ySplitStart = worldToY(stn.splitStartM);
@@ -249,20 +246,32 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         for (let p = 1; p <= 4; p += 1) {
           const px = baseTrackX - (p - 1) * PLATFORM_SPACING_PX;
           if (p > 1) {
-            // Fan-in & fan-out rails
+            // Ballast bed for split track
+            ctx.fillStyle = '#242d3c';
+            ctx.fillRect(px - 14, yPlatEnd, 28, yPlatStart - yPlatEnd);
+
+            // Sleepers along platform track
+            ctx.fillStyle = '#3d312e';
+            for (let m = stn.startM; m <= stn.endM; m += 1.8) {
+              ctx.fillRect(px - 12, worldToY(m) - 1.5, 24, 3);
+            }
+
+            // Double steel rails (fan-in, parallel platform, fan-out)
             ctx.strokeStyle = '#94a3b8';
             ctx.lineWidth = 2.5;
-            ctx.beginPath();
-            ctx.moveTo(baseTrackX, ySplitStart);
-            ctx.lineTo(px, yPlatStart);
-            ctx.lineTo(px, yPlatEnd);
-            ctx.lineTo(baseTrackX, ySplitEnd);
-            ctx.stroke();
+            [-7, 7].forEach((ro) => {
+              ctx.beginPath();
+              ctx.moveTo(baseTrackX + ro, ySplitStart);
+              ctx.lineTo(px + ro, yPlatStart);
+              ctx.lineTo(px + ro, yPlatEnd);
+              ctx.lineTo(baseTrackX + ro, ySplitEnd);
+              ctx.stroke();
+            });
           }
 
           // Platform code label P1..P4
-          ctx.fillStyle = p === stn.assignedPlatform ? '#facc15' : '#94a3b8';
-          ctx.font = 'bold 10px monospace';
+          ctx.fillStyle = p === stn.assignedPlatform ? '#facc15' : '#e2e8f0';
+          ctx.font = 'bold 11px monospace';
           ctx.fillText(`P${p}`, px - 7, yPlatStart + 14);
 
           // Parked train blocking non-assigned platform tracks
@@ -433,7 +442,11 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
 
         const platOffset = stn.requiredStop ? -(stn.assignedPlatform - 1) * PLATFORM_SPACING_PX : 0;
         const targetTrackX = centerX - TRACK_HALF_GAP_PX + platOffset;
-        const platX = targetTrackX - 66;
+        // Place platform deck to the LEFT of all 4 tracks so P1..P4 remain 100% visible!
+        const leftmostTrackX = stn.requiredStop
+          ? centerX - TRACK_HALF_GAP_PX - 3 * PLATFORM_SPACING_PX
+          : centerX - TRACK_HALF_GAP_PX;
+        const platX = leftmostTrackX - 72;
         const platH = yBottom - yTop;
 
         ctx.fillStyle = '#334155';
