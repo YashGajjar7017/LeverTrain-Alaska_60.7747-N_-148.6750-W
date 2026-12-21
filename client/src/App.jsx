@@ -10,21 +10,23 @@ export default function App() {
     input,
     weather,
     updateInput,
-    setPlayerLane,
+    armLaneSwitch,
+    openStationDoors,
     setWeather,
     reset,
   } = useSimulation();
 
-  // 2-track system: 0 = Left (Return/Departure), 1 = Right (Outbound)
-  const [targetLane, setTargetLane] = useState(1);
   const [headlightOn, setHeadlightOn] = useState(true);
   const [hornActive, setHornActive] = useState(false);
   const prevSpadCount = useRef(0);
   const prevAspect = useRef(null);
+  const prevDerailed = useRef(false);
 
   const spadCount = telemetry?.spadEvents?.length || 0;
-  const latestSpad = spadCount > 0 ? telemetry.spadEvents[spadCount - 1] : null;
   const currentAspect = telemetry?.nextSignal?.aspect;
+  const derailed = Boolean(telemetry?.derailed);
+  const missionFailed = Boolean(telemetry?.missionFailed);
+  const redSignalAlert = telemetry?.redSignalAlert;
 
   useEffect(() => {
     if (spadCount > prevSpadCount.current) {
@@ -34,10 +36,18 @@ export default function App() {
   }, [spadCount]);
 
   useEffect(() => {
-    if (telemetry?.train) {
-      soundEngine.updateEngineSound(telemetry.train.speedMs, input.throttleNotch);
+    if (derailed && !prevDerailed.current) {
+      soundEngine.playCrash();
     }
-  }, [telemetry?.train?.speedMs, input.throttleNotch]);
+    prevDerailed.current = derailed;
+  }, [derailed]);
+
+  useEffect(() => {
+    if (telemetry?.train && !derailed && !missionFailed) {
+      soundEngine.updateEngineSound(telemetry.train.speedMs, input.throttleNotch);
+      soundEngine.updateRailClack(telemetry.train.positionM, telemetry.train.speedMs);
+    }
+  }, [telemetry?.train?.positionM, telemetry?.train?.speedMs, input.throttleNotch, derailed, missionFailed]);
 
   useEffect(() => {
     if (currentAspect && prevAspect.current && currentAspect !== prevAspect.current) {
@@ -46,13 +56,18 @@ export default function App() {
     prevAspect.current = currentAspect;
   }, [currentAspect]);
 
-  // Arrow key driving:
-  // ArrowUp: Accelerate (release brakes + notch up)
-  // ArrowDown: Slow down (cut throttle + apply brakes)
-  // ArrowLeft / ArrowRight: Smooth turnout switch to Left (0) or Right (1) track
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.key === 'ArrowUp' || e.key.toLowerCase() === 'w') {
+      const k = e.key.toLowerCase();
+      if (k === 'r') {
+        reset();
+        return;
+      }
+      if (k === 'e') {
+        openStationDoors();
+        return;
+      }
+      if (e.key === 'ArrowUp' || k === 'w') {
         e.preventDefault();
         if (input.brakeCommand > 0 || input.emergencyBrake) {
           updateInput({ brakeCommand: 0, emergencyBrake: false });
@@ -61,7 +76,7 @@ export default function App() {
           if (next !== input.throttleNotch) soundEngine.playNotchClick(380 + next * 25);
           updateInput({ throttleNotch: next, emergencyBrake: false });
         }
-      } else if (e.key === 'ArrowDown' || e.key.toLowerCase() === 's') {
+      } else if (e.key === 'ArrowDown' || k === 's') {
         e.preventDefault();
         soundEngine.playNotchClick(300);
         soundEngine.playBrakeHiss();
@@ -72,21 +87,19 @@ export default function App() {
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         soundEngine.playNotchClick(480);
-        setTargetLane(0);
-        setPlayerLane(0);
+        armLaneSwitch(0);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         soundEngine.playNotchClick(480);
-        setTargetLane(1);
-        setPlayerLane(1);
+        armLaneSwitch(1);
       } else if (e.key === ' ') {
         e.preventDefault();
         updateInput({ emergencyBrake: !input.emergencyBrake, throttleNotch: 0 });
-      } else if (e.key.toLowerCase() === 'x') {
+      } else if (k === 'x') {
         updateInput({ sandActive: !input.sandActive });
-      } else if (e.key.toLowerCase() === 'l' && !e.repeat) {
+      } else if (k === 'l' && !e.repeat) {
         setHeadlightOn((v) => !v);
-      } else if (e.key.toLowerCase() === 'h' && !e.repeat) {
+      } else if (k === 'h' && !e.repeat) {
         setHornActive(true);
         soundEngine.startHorn();
       }
@@ -105,12 +118,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [input, updateInput, setPlayerLane]);
-
-  const handleReset = () => {
-    setTargetLane(1);
-    reset();
-  };
+  }, [input, updateInput, armLaneSwitch, openStationDoors, reset]);
 
   const speedKmh = (telemetry?.train?.speedMs || 0) * 3.6;
   const fThrottle = telemetry?.forces?.fThrottle || 0;
@@ -119,21 +127,31 @@ export default function App() {
   const nextSignal = telemetry?.nextSignal;
   const nextDistM = nextSignal ? Math.max(0, Math.round(nextSignal.positionM - telemetry.train.positionM)) : 0;
   const aspect = nextSignal?.aspect || 'RED';
-  const laneLabel = targetLane === 0 ? 'LEFT TRACK (INBOUND)' : 'RIGHT TRACK (OUTBOUND)';
+  const playerLane = telemetry?.playerLane ?? 0;
+  const armedLane = telemetry?.armedLane;
+  const laneLabel = playerLane === 0 ? 'LEFT TRACK (UPBOUND)' : 'RIGHT TRACK (DOWNBOUND)';
+  const aheadDistM = telemetry?.nearestTrainAheadM;
+  const opposingDistM = telemetry?.nearestOpposingM;
+  const stationStop = telemetry?.stationStop;
+  const nextStation = telemetry?.nextStation;
 
   return (
     <div className="game-viewport">
       <TopDownGameCanvas
         telemetry={telemetry}
-        targetLane={targetLane}
         headlightOn={headlightOn}
         hornActive={hornActive}
       />
 
-      {/* Top-Left: Track, Weather & Reset */}
+      {/* Top-Left: Track, Armed Switch, Weather & Restart */}
       <div className="hud-top-left">
         <span className="hud-title">SignalLock</span>
         <span className="hud-pill">{laneLabel}</span>
+        {armedLane !== null && armedLane !== undefined && (
+          <span className="hud-pill active">
+            SWITCH ARMED → {armedLane === 0 ? 'LEFT' : 'RIGHT'} (AT NEXT XOVER)
+          </span>
+        )}
         {Object.values(WEATHER_CONDITIONS).map((w) => (
           <button
             key={w}
@@ -144,35 +162,94 @@ export default function App() {
             {w}
           </button>
         ))}
-        <button type="button" className="hud-pill" onClick={handleReset}>
-          RESET
+        <button type="button" className="hud-pill" onClick={reset}>
+          RESTART (R)
         </button>
       </div>
 
-      {/* Top-Right: Next Signal & Distance */}
+      {/* Top-Right: Next Signal, Train Ahead Distance (km), Next Station */}
       <div className="hud-top-right">
         <span className={`aspect-badge aspect-${aspect}`}>
           {nextSignal ? `${nextSignal.signalId}: ${aspect}` : 'TERMINUS'}
         </span>
         <span style={{ fontSize: '0.78rem', color: '#cbd5e1' }}>
-          NEXT SIGNAL: {nextDistM}m • POS {((telemetry?.train?.positionM || 0) / 1000).toFixed(2)}km
+          SIGNAL: {nextDistM}m • POS {((telemetry?.train?.positionM || 0) / 1000).toFixed(2)}km
         </span>
+        {nextStation && (
+          <span style={{ fontSize: '0.78rem', color: '#7dd3fc' }}>
+            NEXT STN: {nextStation.name} ({(nextStation.distanceM / 1000).toFixed(2)} km)
+          </span>
+        )}
+        {aheadDistM !== null && aheadDistM !== undefined && (
+          <span style={{ fontSize: '0.78rem', color: '#fde047' }}>
+            TRAIN AHEAD: {(aheadDistM / 1000).toFixed(2)} km ({aheadDistM}m)
+          </span>
+        )}
+        {opposingDistM !== null && opposingDistM !== undefined && (
+          <span style={{ fontSize: '0.75rem', color: '#fca5a5' }}>
+            OPPOSING (RIGHT): {(opposingDistM / 1000).toFixed(2)} km
+          </span>
+        )}
+        {stationStop && (
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <span
+              className="hud-pill active"
+              style={{
+                borderColor: stationStop.completed ? '#22c55e' : '#facc15',
+                color: stationStop.completed ? '#86efac' : '#fde047',
+              }}
+            >
+              {stationStop.doorsOpen
+                ? 'DOORS OPEN — DROPPING PASSENGERS'
+                : stationStop.completed
+                ? `${stationStop.stationName}: COMPLETE`
+                : stationStop.stopped
+                ? 'PRESS (E) TO OPEN DOORS'
+                : `${stationStop.stationName}: STOP IN YELLOW BOX`}
+            </span>
+            {stationStop.stopped && !stationStop.completed && (
+              <button type="button" className="hud-pill active" onClick={openStationDoors}>
+                OPEN DOORS (E)
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
-      {latestSpad && (
+      {/* Big Red Alerts: Collision, Mission Failed, or Red Signal Violation */}
+      {derailed && (
         <div className="spad-overlay">
-          <span>SPAD! PASSED {latestSpad.signalId} AT RED</span>
-          <button type="button" className="hud-pill" onClick={handleReset}>
-            RESET
+          <span>
+            COLLISION & DERAILED! HIT {telemetry.collisionInfo?.withId} AT {telemetry.collisionInfo?.impactKmh} KM/H
+          </span>
+          <button type="button" className="hud-pill" onClick={reset}>
+            RESTART
           </button>
+        </div>
+      )}
+
+      {!derailed && missionFailed && (
+        <div className="spad-overlay">
+          <span>MISSION FAILED — {telemetry.missionFailReason}</span>
+          <button type="button" className="hud-pill" onClick={reset}>
+            RESTART
+          </button>
+        </div>
+      )}
+
+      {!derailed && !missionFailed && redSignalAlert && (
+        <div className="spad-overlay">
+          <span>
+            ⚠ RED SIGNAL VIOLATION ({redSignalAlert.signalId}) — STOP THE TRAIN & WAIT FOR GREEN SIGNAL!
+          </span>
         </div>
       )}
 
       {/* Bottom-Left: Key Controls */}
       <div className="hud-controls-hint">
         <div><strong>↑ / ↓</strong> Accelerate / Slow Down</div>
-        <div><strong>← / →</strong> Switch Left / Right Track • <strong>SPACE</strong> E-Stop</div>
-        <div><strong>H</strong> Horn • <strong>L</strong> Light • <strong>X</strong> Sand</div>
+        <div><strong>← / →</strong> Arm Crossover • <strong>E</strong> Open Doors</div>
+        <div><strong>H</strong> Horn • <strong>L</strong> Light • <strong>R</strong> Restart</div>
       </div>
 
       {/* Bottom-Right: Speedometer & Engine Load */}

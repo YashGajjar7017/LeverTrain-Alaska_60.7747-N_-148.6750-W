@@ -19,15 +19,15 @@ function createInitialAITrains() {
   return [
     {
       id: 'AI-FREIGHT-204',
-      lane: 1, // Right track (same direction, slower freight ahead)
+      lane: 0, // Left track (going UP, slower freight ahead of player)
       positionM: 1550,
-      speedMs: 12,
+      speedMs: 11,
       lengthM: 140,
       direction: 1,
     },
     {
       id: 'AI-ALASKA-EXP',
-      lane: 0, // Left track (opposing departure coming from opposite end)
+      lane: 1, // Right track (coming DOWN from opposite end)
       positionM: 4300,
       speedMs: 22,
       lengthM: 150,
@@ -36,10 +36,54 @@ function createInitialAITrains() {
   ];
 }
 
-/**
- * Unified simulation hook with 2-track AI traffic, 4-aspect signaling,
- * SPAD detection, and 60Hz deterministic physics.
- */
+function checkCollision(trainPosM, trainLenM, playerLane, aiTrains) {
+  const pTail = trainPosM - trainLenM;
+  for (let i = 0; i < aiTrains.length; i += 1) {
+    const ai = aiTrains[i];
+    if (ai.lane !== playerLane) continue;
+    const aiHead = ai.direction === 1 ? ai.positionM : ai.positionM + ai.lengthM;
+    const aiTail = ai.direction === 1 ? ai.positionM - ai.lengthM : ai.positionM;
+    if (trainPosM > aiTail && pTail < aiHead) {
+      return ai;
+    }
+  }
+  return null;
+}
+
+function checkStationStop(trainPosM, speedMs, completedStations, doorsOpen) {
+  for (let i = 0; i < VERTICAL_SLICE_CORRIDOR.stations.length; i += 1) {
+    const stn = VERTICAL_SLICE_CORRIDOR.stations[i];
+    if (trainPosM >= stn.startM - 40 && trainPosM <= stn.endM + 40) {
+      const insideBox = trainPosM >= stn.stopBoxStartM && trainPosM <= stn.stopBoxEndM;
+      const completed = completedStations.includes(stn.id);
+      return {
+        id: stn.id,
+        stationName: stn.name,
+        insideBox,
+        stopped: insideBox && speedMs < 0.35,
+        completed,
+        doorsOpen,
+      };
+    }
+  }
+  return null;
+}
+
+function getNextRequiredStation(trainPosM, completedStations) {
+  for (let i = 0; i < VERTICAL_SLICE_CORRIDOR.stations.length; i += 1) {
+    const stn = VERTICAL_SLICE_CORRIDOR.stations[i];
+    if (stn.requiredStop && !completedStations.includes(stn.id)) {
+      return {
+        id: stn.id,
+        name: stn.name,
+        distanceM: Math.max(0, Math.round(stn.stopBoxStartM - trainPosM)),
+        stopBoxEndM: stn.stopBoxEndM,
+      };
+    }
+  }
+  return null;
+}
+
 export function useSimulation() {
   const [telemetry, setTelemetry] = useState(null);
   const [input, setInputState] = useState({
@@ -54,8 +98,18 @@ export function useSimulation() {
 
   const localRef = useRef({
     train: createInitialTrainState({ positionM: 180 }),
-    playerLane: 1, // Start on Right Track (outbound)
+    playerLane: 0,
+    armedLane: null,
+    transitions: [],
     aiTrains: createInitialAITrains(),
+    derailed: false,
+    collisionInfo: null,
+    missionFailed: false,
+    missionFailReason: null,
+    completedStations: [],
+    doorsOpen: false,
+    doorTimerS: 0,
+    redSignalAlert: null,
     input: { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false },
     weather: WEATHER_CONDITIONS.DRY,
     incidents: [],
@@ -84,50 +138,116 @@ export function useSimulation() {
         let latestResult = null;
 
         while (sim.accumulator >= DT) {
-          const prevPos = sim.train.positionM;
-          latestResult = stepPhysics(
-            sim.train,
-            sim.input,
-            DEFAULT_TRAIN_SPEC,
-            VERTICAL_SLICE_CORRIDOR.segments,
-            sim.weather,
-            DT
-          );
-          sim.train = latestResult.nextState;
+          if (!sim.derailed && !sim.missionFailed) {
+            const prevPos = sim.train.positionM;
+            const effectiveInput = sim.doorsOpen
+              ? { ...sim.input, throttleNotch: 0, brakeCommand: 1 }
+              : sim.input;
 
-          // Advance AI trains along their respective tracks
-          sim.aiTrains = sim.aiTrains.map((ai) => {
-            let nextPos = ai.positionM + ai.speedMs * ai.direction * DT;
-            if (ai.direction === 1 && nextPos > VERTICAL_SLICE_CORRIDOR.totalLengthM + 200) {
-              nextPos = 900;
-            } else if (ai.direction === -1 && nextPos < -200) {
-              nextPos = VERTICAL_SLICE_CORRIDOR.totalLengthM + 100;
+            latestResult = stepPhysics(
+              sim.train,
+              effectiveInput,
+              DEFAULT_TRAIN_SPEC,
+              VERTICAL_SLICE_CORRIDOR.segments,
+              sim.weather,
+              DT
+            );
+            sim.train = latestResult.nextState;
+
+            if (sim.doorsOpen) {
+              sim.doorTimerS -= DT;
+              if (sim.doorTimerS <= 0) {
+                sim.doorsOpen = false;
+                sim.doorTimerS = 0;
+              }
             }
-            return { ...ai, positionM: nextPos };
-          });
 
-          // Evaluate 4-aspect signals for the player's current lane (including AI trains on that lane)
-          const laneTrains = [
-            { id: 'PLAYER', positionM: sim.train.positionM, lengthM: DEFAULT_TRAIN_SPEC.lengthM },
-            ...sim.aiTrains.filter((ai) => ai.lane === sim.playerLane),
-          ];
+            if (sim.armedLane !== null && sim.armedLane !== sim.playerLane) {
+              const xov = VERTICAL_SLICE_CORRIDOR.crossovers.find(
+                (c) => sim.train.positionM >= c.startM - 10 && sim.train.positionM <= c.startM + 25
+              );
+              if (xov) {
+                sim.transitions = [
+                  ...sim.transitions.slice(-6),
+                  {
+                    startM: xov.startM,
+                    endM: xov.endM,
+                    fromLane: sim.playerLane,
+                    toLane: sim.armedLane,
+                  },
+                ];
+                sim.playerLane = sim.armedLane;
+                sim.armedLane = null;
+              }
+            }
 
-          const signals = evaluateBlockSignals(
-            VERTICAL_SLICE_CORRIDOR.blocks,
-            laneTrains,
-            [],
-            sim.incidents
-          );
+            // Check missed required station stop
+            for (let i = 0; i < VERTICAL_SLICE_CORRIDOR.stations.length; i += 1) {
+              const stn = VERTICAL_SLICE_CORRIDOR.stations[i];
+              if (
+                stn.requiredStop &&
+                !sim.completedStations.includes(stn.id) &&
+                sim.train.positionM > stn.stopBoxEndM + 35
+              ) {
+                sim.missionFailed = true;
+                sim.missionFailReason = `MISSED STATION STOP AT ${stn.name.toUpperCase()}`;
+                break;
+              }
+            }
 
-          const spad = detectSPAD(prevPos, sim.train.positionM, signals, sim.train.speedMs);
-          if (spad) {
-            sim.spadEvents = [...sim.spadEvents, { ...spad, timestamp: Date.now() }];
+            sim.aiTrains = sim.aiTrains.map((ai) => {
+              let nextPos = ai.positionM + ai.speedMs * ai.direction * DT;
+              if (ai.direction === 1 && nextPos > VERTICAL_SLICE_CORRIDOR.totalLengthM + 200) {
+                nextPos = 900;
+              } else if (ai.direction === -1 && nextPos < -200) {
+                nextPos = VERTICAL_SLICE_CORRIDOR.totalLengthM + 100;
+              }
+              return { ...ai, positionM: nextPos };
+            });
+
+            const hit = checkCollision(
+              sim.train.positionM,
+              DEFAULT_TRAIN_SPEC.lengthM,
+              sim.playerLane,
+              sim.aiTrains
+            );
+            if (hit) {
+              sim.derailed = true;
+              sim.collisionInfo = {
+                withId: hit.id,
+                impactKmh: Math.round((sim.train.speedMs + hit.speedMs) * 3.6),
+              };
+              sim.train = { ...sim.train, speedMs: 0, accelerationMs2: 0 };
+            }
+
+            const laneTrains = [
+              { id: 'PLAYER', positionM: sim.train.positionM, lengthM: DEFAULT_TRAIN_SPEC.lengthM },
+              ...sim.aiTrains.filter((ai) => ai.lane === sim.playerLane),
+            ];
+            const signals = evaluateBlockSignals(
+              VERTICAL_SLICE_CORRIDOR.blocks,
+              laneTrains,
+              [],
+              sim.incidents
+            );
+
+            const spad = detectSPAD(prevPos, sim.train.positionM, signals, sim.train.speedMs);
+            if (spad) {
+              sim.spadEvents = [...sim.spadEvents, { ...spad, timestamp: Date.now() }];
+              sim.redSignalAlert = spad;
+            }
+            if (sim.redSignalAlert) {
+              const passedSig = signals.find((s) => s.signalId === sim.redSignalAlert.signalId);
+              if (sim.train.speedMs < 0.25 && passedSig && passedSig.aspect === ASPECTS.GREEN) {
+                sim.redSignalAlert = null;
+              }
+            }
           }
 
           sim.accumulator -= DT;
         }
 
-        if (latestResult) {
+        if (latestResult || sim.derailed || sim.missionFailed) {
           const laneTrains = [
             { id: 'PLAYER', positionM: sim.train.positionM, lengthM: DEFAULT_TRAIN_SPEC.lengthM },
             ...sim.aiTrains.filter((ai) => ai.lane === sim.playerLane),
@@ -157,12 +277,34 @@ export function useSimulation() {
             weather: sim.weather,
           });
 
+          const aheadOnLane = sim.aiTrains
+            .filter((ai) => ai.lane === sim.playerLane && ai.positionM > sim.train.positionM)
+            .sort((a, b) => a.positionM - b.positionM)[0];
+          const opposing = sim.aiTrains.find((ai) => ai.direction === -1 && ai.positionM > sim.train.positionM);
+
           setTelemetry({
             train: sim.train,
             playerLane: sim.playerLane,
+            armedLane: sim.armedLane,
+            transitions: sim.transitions,
             aiTrains: sim.aiTrains,
-            forces: latestResult.forces,
-            track: latestResult.track,
+            derailed: sim.derailed,
+            collisionInfo: sim.collisionInfo,
+            missionFailed: sim.missionFailed,
+            missionFailReason: sim.missionFailReason,
+            redSignalAlert: sim.redSignalAlert,
+            nearestTrainAheadM: aheadOnLane ? Math.round(aheadOnLane.positionM - sim.train.positionM) : null,
+            nearestOpposingM: opposing ? Math.round(opposing.positionM - sim.train.positionM) : null,
+            stationStop: checkStationStop(
+              sim.train.positionM,
+              sim.train.speedMs,
+              sim.completedStations,
+              sim.doorsOpen
+            ),
+            nextStation: getNextRequiredStation(sim.train.positionM, sim.completedStations),
+            doorsOpen: sim.doorsOpen,
+            forces: latestResult?.forces || { fThrottle: 0, mu: 0.35 },
+            track: latestResult?.track || { gradePct: 0 },
             signals,
             nextSignal,
             brakingCurve,
@@ -192,11 +334,25 @@ export function useSimulation() {
     });
   }, []);
 
-  const setPlayerLane = useCallback((lane) => {
+  const armLaneSwitch = useCallback((lane) => {
     if (hasElectronIPC()) {
       window.signallockIPC.setLane(lane);
     } else {
-      localRef.current.playerLane = lane;
+      localRef.current.armedLane = lane === localRef.current.playerLane ? null : lane;
+    }
+  }, []);
+
+  const openStationDoors = useCallback(() => {
+    if (hasElectronIPC()) {
+      window.signallockIPC.openDoors();
+    } else {
+      const sim = localRef.current;
+      const stn = checkStationStop(sim.train.positionM, sim.train.speedMs, sim.completedStations, sim.doorsOpen);
+      if (stn && stn.stopped && !stn.completed) {
+        sim.doorsOpen = true;
+        sim.doorTimerS = 3.0;
+        sim.completedStations = [...sim.completedStations, stn.id];
+      }
     }
   }, []);
 
@@ -246,7 +402,17 @@ export function useSimulation() {
     } else {
       localRef.current.train = createInitialTrainState({ positionM: 180 });
       localRef.current.aiTrains = createInitialAITrains();
-      localRef.current.playerLane = 1;
+      localRef.current.playerLane = 0;
+      localRef.current.armedLane = null;
+      localRef.current.transitions = [];
+      localRef.current.derailed = false;
+      localRef.current.collisionInfo = null;
+      localRef.current.missionFailed = false;
+      localRef.current.missionFailReason = null;
+      localRef.current.completedStations = [];
+      localRef.current.doorsOpen = false;
+      localRef.current.doorTimerS = 0;
+      localRef.current.redSignalAlert = null;
       localRef.current.input = cleanInput;
       localRef.current.incidents = [];
       localRef.current.spadEvents = [];
@@ -261,7 +427,8 @@ export function useSimulation() {
     paused,
     isElectron: hasElectronIPC(),
     updateInput,
-    setPlayerLane,
+    armLaneSwitch,
+    openStationDoors,
     setWeather,
     toggleIncident,
     togglePause,

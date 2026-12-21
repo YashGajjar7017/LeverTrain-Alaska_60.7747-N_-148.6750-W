@@ -2,7 +2,6 @@ import React, { useEffect, useRef } from 'react';
 import {
   ASPECTS,
   VERTICAL_SLICE_CORRIDOR,
-  DEFAULT_TRAIN_SPEC,
 } from '@signallock/shared';
 import { soundEngine } from '../utils/soundEngine';
 
@@ -13,14 +12,22 @@ const ASPECT_COLORS = {
   [ASPECTS.RED]: '#ef4444',
 };
 
-// 2-track double-line spacing: Lane 0 = Left (Downbound/Return), Lane 1 = Right (Upbound/Outbound)
-const TRACK_HALF_GAP_PX = 68;
+const TRACK_HALF_GAP_PX = 52;
 
 const LEVEL_CROSSINGS = [
   { id: 'XING-1', positionM: 650 },
   { id: 'XING-2', positionM: 1750 },
   { id: 'XING-3', positionM: 2950 },
   { id: 'XING-4', positionM: 4100 },
+];
+
+// B/W Trackside Warning Boards so driver sees what's ahead
+const BW_BOARDS = [
+  ...LEVEL_CROSSINGS.map((x) => ({ positionM: x.positionM - 150, code: 'W', label: 'XING' })),
+  ...VERTICAL_SLICE_CORRIDOR.stations
+    .filter((s) => s.requiredStop)
+    .map((s) => ({ positionM: s.startM - 220, code: 'S', label: 'STN' })),
+  ...VERTICAL_SLICE_CORRIDOR.crossovers.map((c) => ({ positionM: c.startM - 120, code: 'X', label: 'XOVR' })),
 ];
 
 function createTransparentLocoSprite(img) {
@@ -40,18 +47,11 @@ function createTransparentLocoSprite(img) {
   return c;
 }
 
-/**
- * Compute smooth S-curve lane (0..1) at world position `m` from turnout transitions.
- * Every wagon evaluates this at its own world position so wagons snake through
- * crossovers one-by-one behind the locomotive.
- */
 function getLaneAtPosition(transitions, m, fallbackLane) {
   let lane = fallbackLane;
   for (let i = 0; i < transitions.length; i += 1) {
     const tr = transitions[i];
-    if (m < tr.startM) {
-      return tr.fromLane;
-    }
+    if (m < tr.startM) return tr.fromLane;
     if (m >= tr.startM && m <= tr.endM) {
       const t = (m - tr.startM) / (tr.endM - tr.startM);
       const smooth = 0.5 - 0.5 * Math.cos(Math.PI * t);
@@ -62,47 +62,18 @@ function getLaneAtPosition(transitions, m, fallbackLane) {
   return lane;
 }
 
-/**
- * Full-screen 60fps Top-Down 2-Track Train Driving Canvas.
- */
-export default function TopDownGameCanvas({
-  telemetry,
-  targetLane,
-  headlightOn,
-  hornActive,
-}) {
+export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }) {
   const canvasRef = useRef(null);
   const stateRef = useRef({
     telemetry,
-    targetLane,
     headlightOn,
     hornActive,
     lastUpdateMs: performance.now(),
-    transitions: [],
-    lastLaneCmd: targetLane,
   });
 
   stateRef.current.telemetry = telemetry;
   stateRef.current.headlightOn = headlightOn;
   stateRef.current.hornActive = hornActive;
-
-  // Register smooth 75m crossover turnout whenever targetLane changes
-  useEffect(() => {
-    const st = stateRef.current;
-    if (targetLane !== st.lastLaneCmd) {
-      const curPosM = st.telemetry?.train?.positionM ?? 180;
-      const fromLane = getLaneAtPosition(st.transitions, curPosM, st.lastLaneCmd);
-      st.transitions.push({
-        startM: curPosM,
-        endM: curPosM + 75,
-        fromLane,
-        toLane: targetLane,
-      });
-      // Keep only recent transitions
-      if (st.transitions.length > 8) st.transitions.shift();
-      st.lastLaneCmd = targetLane;
-    }
-  }, [targetLane]);
 
   useEffect(() => {
     stateRef.current.lastUpdateMs = performance.now();
@@ -141,8 +112,6 @@ export default function TopDownGameCanvas({
         headlightOn: lightOn,
         hornActive: horn,
         lastUpdateMs,
-        transitions,
-        lastLaneCmd,
       } = stateRef.current;
 
       const dpr = window.devicePixelRatio || 1;
@@ -154,20 +123,24 @@ export default function TopDownGameCanvas({
       }
 
       const basePosM = tel?.train?.positionM ?? 180;
-      const speedMs = tel?.train?.speedMs ?? 0;
+      const speedMs = tel?.derailed || tel?.missionFailed ? 0 : tel?.train?.speedMs ?? 0;
       const dtSince = Math.min((now - lastUpdateMs) / 1000, 0.05);
       const trainPosM = basePosM + speedMs * dtSince;
 
       const weather = tel?.weather ?? 'DRY';
       const signals = tel?.signals ?? [];
       const aiTrains = tel?.aiTrains ?? [];
+      const transitions = tel?.transitions ?? [];
+      const playerLane = tel?.playerLane ?? 0;
+      const derailed = Boolean(tel?.derailed);
+      const doorsOpen = Boolean(tel?.doorsOpen);
 
-      // 5.0 px/m, train sits lower (76% down) so ~76% of forward corridor is visible
-      const pxPerM = 5.0;
-      const noseScreenY = height * 0.76;
+      // 2.9 px/m & nose at 58% down so all 5 wagons behind + long forward view fit on screen
+      const pxPerM = 2.9;
+      const noseScreenY = height * 0.58;
       const worldToY = (m) => noseScreenY - (m - trainPosM) * pxPerM;
       const centerX = width * 0.5;
-      const laneToX = (laneVal) => centerX + (laneVal === 0 ? -1 : laneVal === 1 ? 1 : laneVal * 2 - 1) * TRACK_HALF_GAP_PX;
+      const laneToX = (laneVal) => centerX + (laneVal * 2 - 1) * TRACK_HALF_GAP_PX;
 
       ctx.save();
       ctx.scale(dpr, dpr);
@@ -187,107 +160,175 @@ export default function TopDownGameCanvas({
         ctx.fillRect(0, 0, width, height);
       }
 
-      // 2. Double-Track Ballast Bed (2 Lanes Only: Left = Return/Departure, Right = Outbound)
+      const minM = trainPosM - (height - noseScreenY) / pxPerM - 25;
+      const maxM = trainPosM + noseScreenY / pxPerM + 25;
+
+      // 2. Animated Flowing Rivers under Over-Bridges
+      VERTICAL_SLICE_CORRIDOR.bridges.forEach((brg) => {
+        const yBottom = worldToY(brg.startM);
+        const yTop = worldToY(brg.endM);
+        if (yBottom < -40 || yTop > height + 40) return;
+
+        const riverH = yBottom - yTop;
+        const waterGrad = ctx.createLinearGradient(0, yTop, 0, yBottom);
+        waterGrad.addColorStop(0, '#0c4a6e');
+        waterGrad.addColorStop(0.5, '#0284c7');
+        waterGrad.addColorStop(1, '#0c4a6e');
+        ctx.fillStyle = waterGrad;
+        ctx.fillRect(0, yTop, width, riverH);
+
+        // Animated water current ripples flowing horizontally
+        const flowOffset = (now * 0.08) % 90;
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.35)';
+        ctx.lineWidth = 2;
+        for (let rx = -90 + flowOffset; rx < width + 90; rx += 90) {
+          for (let ry = yTop + 18; ry < yBottom - 12; ry += 26) {
+            ctx.beginPath();
+            ctx.moveTo(rx, ry);
+            ctx.lineTo(rx + 32, ry);
+            ctx.stroke();
+          }
+        }
+      });
+
+      // 3. Double-Track Ballast Bed (Left = UP, Right = DOWN)
       ctx.fillStyle = 'rgba(24, 30, 42, 0.92)';
-      ctx.fillRect(centerX - TRACK_HALF_GAP_PX - 34, 0, TRACK_HALF_GAP_PX * 2 + 68, height);
+      ctx.fillRect(centerX - TRACK_HALF_GAP_PX - 26, 0, TRACK_HALF_GAP_PX * 2 + 52, height);
 
-      const minM = trainPosM - (height - noseScreenY) / pxPerM - 15;
-      const maxM = trainPosM + noseScreenY / pxPerM + 15;
-      const startSleeper = Math.floor(minM / 1.4) * 1.4;
-
+      const startSleeper = Math.floor(minM / 1.8) * 1.8;
       const drawTrack = (laneX) => {
         ctx.fillStyle = '#242d3c';
-        ctx.fillRect(laneX - 24, 0, 48, height);
+        ctx.fillRect(laneX - 18, 0, 36, height);
 
         ctx.fillStyle = '#3d312e';
-        for (let m = startSleeper; m <= maxM; m += 1.4) {
+        for (let m = startSleeper; m <= maxM; m += 1.8) {
           const sy = worldToY(m);
-          ctx.fillRect(laneX - 18, sy - 2, 36, 4);
+          ctx.fillRect(laneX - 14, sy - 1.5, 28, 3);
         }
 
         ctx.fillStyle = '#94a3b8';
-        ctx.fillRect(laneX - 12, 0, 3, height);
-        ctx.fillRect(laneX + 9, 0, 3, height);
+        ctx.fillRect(laneX - 9, 0, 2.5, height);
+        ctx.fillRect(laneX + 6.5, 0, 2.5, height);
       };
 
-      drawTrack(centerX - TRACK_HALF_GAP_PX); // Left Lane (0)
-      drawTrack(centerX + TRACK_HALF_GAP_PX); // Right Lane (1)
+      drawTrack(centerX - TRACK_HALF_GAP_PX);
+      drawTrack(centerX + TRACK_HALF_GAP_PX);
 
-      // Draw active crossover rails for any visible transitions
-      transitions.forEach((tr) => {
-        if (tr.endM < minM || tr.startM > maxM) return;
-        ctx.strokeStyle = '#94a3b8';
-        ctx.lineWidth = 3;
-        [-11, 11].forEach((railOffset) => {
-          ctx.beginPath();
-          for (let step = 0; step <= 16; step += 1) {
-            const m = tr.startM + ((tr.endM - tr.startM) * step) / 16;
-            const lx = laneToX(getLaneAtPosition(transitions, m, lastLaneCmd)) + railOffset;
-            const ly = worldToY(m);
-            if (step === 0) ctx.moveTo(lx, ly);
-            else ctx.lineTo(lx, ly);
-          }
-          ctx.stroke();
-        });
+      // Steel Truss Over-Bridge Deck & Girders
+      VERTICAL_SLICE_CORRIDOR.bridges.forEach((brg) => {
+        const yBottom = worldToY(brg.startM);
+        const yTop = worldToY(brg.endM);
+        if (yBottom < -40 || yTop > height + 40) return;
+
+        const deckW = TRACK_HALF_GAP_PX * 2 + 62;
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(centerX - deckW / 2, yTop, deckW, yBottom - yTop);
+
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText(brg.name.toUpperCase(), centerX + deckW / 2 + 10, (yTop + yBottom) * 0.5);
       });
 
-      // 3. Level Crossings & Stopped Vehicles
+      // Predefined Physical Crossovers
+      VERTICAL_SLICE_CORRIDOR.crossovers.forEach((xov) => {
+        if (xov.endM < minM || xov.startM > maxM) return;
+        const y1 = worldToY(xov.startM);
+        const y2 = worldToY(xov.endM);
+        const lx = centerX - TRACK_HALF_GAP_PX;
+        const rx = centerX + TRACK_HALF_GAP_PX;
+
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 2.5;
+        [-8, 8].forEach((ro) => {
+          ctx.beginPath();
+          ctx.moveTo(lx + ro, y1);
+          ctx.lineTo(rx + ro, y2);
+          ctx.moveTo(rx + ro, y1);
+          ctx.lineTo(lx + ro, y2);
+          ctx.stroke();
+        });
+
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText(`${xov.id} SWITCH`, rx + 24, (y1 + y2) * 0.5);
+      });
+
+      // 4. B/W Trackside Warning Boards
+      BW_BOARDS.forEach((b) => {
+        const by = worldToY(b.positionM);
+        if (by < -20 || by > height + 20) return;
+        const bx = centerX - TRACK_HALF_GAP_PX - 38;
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(bx - 11, by - 11, 22, 22);
+        ctx.strokeStyle = '#090d16';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(bx - 11, by - 11, 22, 22);
+        ctx.fillStyle = '#090d16';
+        ctx.font = 'bold 11px monospace';
+        ctx.fillText(b.code, bx - 4, by + 4);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = '9px monospace';
+        ctx.fillText(b.label, bx - 36, by + 3);
+      });
+
+      // 5. Level Crossings & Stopped Vehicles
       const flashPhase = Math.floor(now / 350) % 2;
       LEVEL_CROSSINGS.forEach((xing) => {
         const xy = worldToY(xing.positionM);
-        if (xy < -120 || xy > height + 120) return;
+        if (xy < -100 || xy > height + 100) return;
 
         const distAhead = xing.positionM - trainPosM;
         const gatesDown = distAhead < 280 && distAhead > -80;
-        if (gatesDown) soundEngine.playCrossingBellIfNear(distAhead);
+        if (gatesDown && !derailed) soundEngine.playCrossingBellIfNear(distAhead);
 
         ctx.fillStyle = '#1f2937';
-        ctx.fillRect(0, xy - 30, width, 60);
+        ctx.fillRect(0, xy - 24, width, 48);
 
         ctx.strokeStyle = '#facc15';
         ctx.lineWidth = 2;
         ctx.setLineDash([14, 10]);
         ctx.beginPath();
         ctx.moveTo(0, xy);
-        ctx.lineTo(centerX - TRACK_HALF_GAP_PX - 34, xy);
-        ctx.moveTo(centerX + TRACK_HALF_GAP_PX + 34, xy);
+        ctx.lineTo(centerX - TRACK_HALF_GAP_PX - 26, xy);
+        ctx.moveTo(centerX + TRACK_HALF_GAP_PX + 26, xy);
         ctx.lineTo(width, xy);
         ctx.stroke();
         ctx.setLineDash([]);
 
         ctx.fillStyle = '#475569';
-        ctx.fillRect(centerX - TRACK_HALF_GAP_PX - 26, xy - 28, TRACK_HALF_GAP_PX * 2 + 52, 56);
+        ctx.fillRect(centerX - TRACK_HALF_GAP_PX - 22, xy - 22, TRACK_HALF_GAP_PX * 2 + 44, 44);
 
-        const leftStopX = centerX - TRACK_HALF_GAP_PX - 52;
-        const rightStopX = centerX + TRACK_HALF_GAP_PX + 52;
+        const leftStopX = centerX - TRACK_HALF_GAP_PX - 46;
+        const rightStopX = centerX + TRACK_HALF_GAP_PX + 46;
 
         ctx.fillStyle = '#f8fafc';
-        ctx.fillRect(leftStopX - 4, xy + 2, 4, 24);
-        ctx.fillRect(rightStopX, xy - 26, 4, 24);
+        ctx.fillRect(leftStopX - 3, xy + 2, 3, 20);
+        ctx.fillRect(rightStopX, xy - 22, 3, 20);
 
         if (gatesDown) {
           ctx.strokeStyle = '#ef4444';
-          ctx.lineWidth = 5;
+          ctx.lineWidth = 4;
           ctx.beginPath();
-          ctx.moveTo(leftStopX + 8, xy - 28);
-          ctx.lineTo(leftStopX + 8, xy + 28);
-          ctx.moveTo(rightStopX - 8, xy - 28);
-          ctx.lineTo(rightStopX - 8, xy + 28);
+          ctx.moveTo(leftStopX + 6, xy - 22);
+          ctx.lineTo(leftStopX + 6, xy + 22);
+          ctx.moveTo(rightStopX - 6, xy - 22);
+          ctx.lineTo(rightStopX - 6, xy + 22);
           ctx.stroke();
 
           [
-            { x: leftStopX + 8, y: xy - 34 },
-            { x: rightStopX - 8, y: xy + 34 },
+            { x: leftStopX + 6, y: xy - 28 },
+            { x: rightStopX - 6, y: xy + 28 },
           ].forEach((lamp, idx) => {
             const lit = (flashPhase + idx) % 2 === 0;
             ctx.save();
             ctx.fillStyle = lit ? '#ef4444' : '#450a0a';
             if (lit) {
               ctx.shadowColor = '#ef4444';
-              ctx.shadowBlur = 16;
+              ctx.shadowBlur = 14;
             }
             ctx.beginPath();
-            ctx.arc(lamp.x, lamp.y, 6, 0, Math.PI * 2);
+            ctx.arc(lamp.x, lamp.y, 5, 0, Math.PI * 2);
             ctx.fill();
             ctx.restore();
           });
@@ -297,46 +338,68 @@ export default function TopDownGameCanvas({
           ctx.save();
           ctx.fillStyle = color;
           ctx.beginPath();
-          ctx.roundRect(vx, vy, 38, 18, 4);
+          ctx.roundRect(vx, vy, 32, 15, 3);
           ctx.fill();
           ctx.fillStyle = '#38bdf8';
-          ctx.fillRect(facingRight ? vx + 23 : vx + 7, vy + 3, 8, 12);
+          ctx.fillRect(facingRight ? vx + 19 : vx + 6, vy + 3, 7, 9);
           ctx.fillStyle = '#ef4444';
-          const tailX = facingRight ? vx : vx + 36;
-          ctx.fillRect(tailX, vy + 2, 2, 4);
-          ctx.fillRect(tailX, vy + 12, 2, 4);
-          ctx.fillStyle = '#fef08a';
-          const frontX = facingRight ? vx + 36 : vx;
-          ctx.fillRect(frontX, vy + 2, 2, 4);
-          ctx.fillRect(frontX, vy + 12, 2, 4);
+          const tailX = facingRight ? vx : vx + 30;
+          ctx.fillRect(tailX, vy + 2, 2, 3);
+          ctx.fillRect(tailX, vy + 10, 2, 3);
           ctx.restore();
         };
 
-        drawVehicle(leftStopX - 48, xy + 6, '#dc2626', true);
-        drawVehicle(leftStopX - 102, xy + 6, '#cbd5e1', true);
-        drawVehicle(rightStopX + 12, xy - 24, '#0284c7', false);
-        drawVehicle(rightStopX + 66, xy - 24, '#f59e0b', false);
+        drawVehicle(leftStopX - 42, xy + 4, '#dc2626', true);
+        drawVehicle(leftStopX - 88, xy + 4, '#cbd5e1', true);
+        drawVehicle(rightStopX + 10, xy - 19, '#0284c7', false);
+        drawVehicle(rightStopX + 56, xy - 19, '#f59e0b', false);
       });
 
-      // 4. Station Platforms
+      // 6. Station Platforms, Yellow Stopping Box & Passenger Drop-off
       VERTICAL_SLICE_CORRIDOR.stations.forEach((stn) => {
         const yBottom = worldToY(stn.startM);
         const yTop = worldToY(stn.endM);
         if (yBottom < -40 || yTop > height + 40) return;
 
-        const platX = centerX + TRACK_HALF_GAP_PX + 36;
+        const platX = centerX - TRACK_HALF_GAP_PX - 80;
         const platH = yBottom - yTop;
         ctx.fillStyle = '#334155';
-        ctx.fillRect(platX, yTop, 56, platH);
+        ctx.fillRect(platX, yTop, 50, platH);
         ctx.fillStyle = '#facc15';
-        ctx.fillRect(platX, yTop, 4, platH);
+        ctx.fillRect(platX + 46, yTop, 4, platH);
 
         ctx.fillStyle = '#f8fafc';
-        ctx.font = 'bold 12px sans-serif';
-        ctx.fillText(stn.name.toUpperCase(), platX + 10, yTop + platH * 0.5);
+        ctx.font = 'bold 11px sans-serif';
+        ctx.fillText(stn.name.toUpperCase(), platX - 65, yTop + platH * 0.5);
+
+        const boxBottom = worldToY(stn.stopBoxStartM);
+        const boxTop = worldToY(stn.stopBoxEndM);
+        const leftTrackX = centerX - TRACK_HALF_GAP_PX;
+        ctx.save();
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.25)';
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 2.5;
+        ctx.fillRect(leftTrackX - 18, boxTop, 36, boxBottom - boxTop);
+        ctx.strokeRect(leftTrackX - 18, boxTop, 36, boxBottom - boxTop);
+        ctx.fillStyle = '#fde047';
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText('STOP ZONE', leftTrackX - 28, boxTop - 6);
+        ctx.restore();
+
+        // Draw disembarking passengers on platform when doors are open
+        if (doorsOpen && Math.abs(trainPosM - stn.stopBoxEndM) < 80) {
+          ctx.fillStyle = '#38bdf8';
+          for (let p = 0; p < 8; p += 1) {
+            const px = platX + 12 + (p % 3) * 10;
+            const py = boxTop + 15 + p * 18;
+            ctx.beginPath();
+            ctx.arc(px, py, 3.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
       });
 
-      // 5. Trackside 4-Aspect Signals
+      // 7. Trackside 4-Aspect Signals (Every 1km)
       signals.forEach((sig) => {
         const sy = worldToY(sig.positionM);
         if (sy < -40 || sy > height + 40) return;
@@ -345,103 +408,105 @@ export default function TopDownGameCanvas({
         ctx.lineWidth = 2;
         ctx.setLineDash([6, 6]);
         ctx.beginPath();
-        ctx.moveTo(centerX - TRACK_HALF_GAP_PX - 24, sy);
-        ctx.lineTo(centerX + TRACK_HALF_GAP_PX + 24, sy);
+        ctx.moveTo(centerX - TRACK_HALF_GAP_PX - 20, sy);
+        ctx.lineTo(centerX + TRACK_HALF_GAP_PX + 20, sy);
         ctx.stroke();
         ctx.setLineDash([]);
 
-        const postX = centerX + TRACK_HALF_GAP_PX + 32;
+        const postX = centerX - TRACK_HALF_GAP_PX - 28;
         ctx.fillStyle = '#475569';
-        ctx.fillRect(postX - 4, sy - 4, 8, 8);
+        ctx.fillRect(postX - 3, sy - 3, 6, 6);
 
         const color = ASPECT_COLORS[sig.aspect] || '#ef4444';
         ctx.save();
         ctx.shadowColor = color;
-        ctx.shadowBlur = 20;
+        ctx.shadowBlur = 18;
         ctx.fillStyle = color;
         ctx.beginPath();
-        ctx.arc(postX, sy, 7, 0, Math.PI * 2);
+        ctx.arc(postX, sy, 6, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
 
         ctx.fillStyle = '#f8fafc';
         ctx.font = 'bold 10px monospace';
-        ctx.fillText(`${sig.signalId} [${sig.aspect}]`, postX + 14, sy + 4);
+        ctx.fillText(`${sig.signalId} [${sig.aspect}]`, postX - 110, sy + 4);
       });
 
-      // 6. AI Trains (Ahead on Right Track & Opposing on Left Track)
+      // 8. AI Trains
       aiTrains.forEach((ai) => {
         const aiX = laneToX(ai.lane);
         const aiNoseY = worldToY(ai.positionM);
         if (aiNoseY < -250 || aiNoseY > height + 250) return;
 
         const isOpposing = ai.direction === -1;
-        // Opposing train faces DOWN (+Y), Ahead train faces UP (-Y)
-        const bodyH = 105;
+        const bodyH = 75;
         const topY = isOpposing ? aiNoseY - bodyH : aiNoseY;
 
-        // Opposing train headlight beam pointing DOWN
         if (isOpposing) {
-          const beam = ctx.createLinearGradient(aiX, aiNoseY, aiX, aiNoseY + 260);
+          const beam = ctx.createLinearGradient(aiX, aiNoseY, aiX, aiNoseY + 180);
           beam.addColorStop(0, 'rgba(254, 249, 195, 0.55)');
           beam.addColorStop(1, 'rgba(254, 249, 195, 0)');
           ctx.fillStyle = beam;
           ctx.beginPath();
-          ctx.moveTo(aiX - 8, aiNoseY);
-          ctx.lineTo(aiX - 48, aiNoseY + 260);
-          ctx.lineTo(aiX + 48, aiNoseY + 260);
-          ctx.lineTo(aiX + 8, aiNoseY);
+          ctx.moveTo(aiX - 6, aiNoseY);
+          ctx.lineTo(aiX - 36, aiNoseY + 180);
+          ctx.lineTo(aiX + 36, aiNoseY + 180);
+          ctx.lineTo(aiX + 6, aiNoseY);
           ctx.closePath();
           ctx.fill();
         }
 
-        ctx.fillStyle = isOpposing ? '#7c2d12' : '#334155';
+        ctx.fillStyle = isOpposing ? '#991b1b' : '#334155';
         ctx.beginPath();
-        ctx.roundRect(aiX - 15, topY, 30, bodyH, 6);
+        ctx.roundRect(aiX - 11, topY, 22, bodyH, 5);
         ctx.fill();
 
-        // Red tail lights on rear of AI freight ahead
         if (!isOpposing) {
           ctx.fillStyle = '#ef4444';
-          ctx.fillRect(aiX - 10, topY + bodyH - 3, 5, 4);
-          ctx.fillRect(aiX + 5, topY + bodyH - 3, 5, 4);
+          ctx.fillRect(aiX - 8, topY + bodyH - 3, 4, 3);
+          ctx.fillRect(aiX + 4, topY + bodyH - 3, 4, 3);
         }
 
         ctx.fillStyle = '#f8fafc';
-        ctx.font = 'bold 10px monospace';
-        ctx.fillText(ai.id, aiX - 36, topY - 6);
+        ctx.font = 'bold 9px monospace';
+        ctx.fillText(ai.id, aiX - 32, topY - 5);
       });
 
-      // 7. Player Articulated Train (Smoothly follows S-curve wagon by wagon!)
-      const locoLenM = 21;
-      const carLenM = 20;
+      // 9. Player Train: Locomotive + 5 Visible Wagons Behind (Smooth Curve Following)
+      const locoLenM = 18;
+      const carLenM = 16;
       const carGapM = 1.2;
       const locoLenPx = locoLenM * pxPerM;
       const carLenPx = carLenM * pxPerM;
 
-      const getUnitTransform = (centerWorldM) => {
-        const halfSample = 6;
-        const laneFront = getLaneAtPosition(transitions, centerWorldM + halfSample, lastLaneCmd);
-        const laneBack = getLaneAtPosition(transitions, centerWorldM - halfSample, lastLaneCmd);
+      const getUnitTransform = (centerWorldM, idx) => {
+        const halfSample = 5;
+        const laneFront = getLaneAtPosition(transitions, centerWorldM + halfSample, playerLane);
+        const laneBack = getLaneAtPosition(transitions, centerWorldM - halfSample, playerLane);
         const xFront = laneToX(laneFront);
         const xBack = laneToX(laneBack);
         const dy = -halfSample * 2 * pxPerM;
         const dx = xFront - xBack;
-        const angle = Math.atan2(dx, -dy);
-        const cx = laneToX(getLaneAtPosition(transitions, centerWorldM, lastLaneCmd));
+        let angle = Math.atan2(dx, -dy);
+        let cx = laneToX(getLaneAtPosition(transitions, centerWorldM, playerLane));
         const cy = worldToY(centerWorldM);
+
+        if (derailed) {
+          const jitter = idx % 2 === 0 ? 1 : -1;
+          cx += jitter * (12 + idx * 3);
+          angle += jitter * (0.25 + idx * 0.07);
+        }
         return { cx, cy, angle };
       };
 
-      // Draw 5 trailing wagons first (connected by couplers, following the curve one-by-one)
       let prevTailPos = null;
       for (let i = 0; i < 5; i += 1) {
         const carCenterM = trainPosM - locoLenM - carGapM - i * (carLenM + carGapM) - carLenM * 0.5;
-        const { cx, cy, angle } = getUnitTransform(carCenterM);
+        const { cx, cy, angle } = getUnitTransform(carCenterM, i + 1);
 
         if (prevTailPos) {
           ctx.strokeStyle = '#64748b';
-          ctx.lineWidth = 4;
+          ctx.lineWidth = 3;
           ctx.beginPath();
           ctx.moveTo(prevTailPos.x, prevTailPos.y);
           ctx.lineTo(cx, cy);
@@ -449,41 +514,44 @@ export default function TopDownGameCanvas({
         }
         prevTailPos = { x: cx, y: cy };
 
-        if (cy - carLenPx / 2 > height + 30) continue;
-
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(angle);
         ctx.fillStyle = '#1e3a8a';
         ctx.beginPath();
-        ctx.roundRect(-14, -carLenPx / 2, 28, carLenPx, 3);
+        ctx.roundRect(-10, -carLenPx / 2, 20, carLenPx, 3);
         ctx.fill();
         ctx.fillStyle = '#facc15';
-        ctx.fillRect(-2, -carLenPx / 2 + 4, 4, carLenPx - 8);
+        ctx.fillRect(-1.5, -carLenPx / 2 + 3, 3, carLenPx - 6);
         ctx.fillStyle = '#334155';
-        ctx.fillRect(-8, -carLenPx * 0.25, 16, 12);
-        ctx.fillRect(-8, carLenPx * 0.15, 16, 12);
+        ctx.fillRect(-6, -carLenPx * 0.25, 12, 8);
+        ctx.fillRect(-6, carLenPx * 0.15, 12, 8);
+
+        // Open sliding doors indicator on left side of wagons
+        if (doorsOpen) {
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(-12, -6, 3, 12);
+        }
         ctx.restore();
       }
 
-      // Draw Lead Locomotive
       const locoCenterM = trainPosM - locoLenM * 0.5;
-      const locoTf = getUnitTransform(locoCenterM);
+      const locoTf = getUnitTransform(locoCenterM, 0);
 
       ctx.save();
       ctx.translate(locoTf.cx, locoTf.cy);
       ctx.rotate(locoTf.angle);
 
-      if (lightOn) {
-        const beamGrad = ctx.createLinearGradient(0, -locoLenPx / 2, 0, -locoLenPx / 2 - 420);
+      if (lightOn && !derailed) {
+        const beamGrad = ctx.createLinearGradient(0, -locoLenPx / 2, 0, -locoLenPx / 2 - 280);
         beamGrad.addColorStop(0, 'rgba(254, 249, 195, 0.55)');
         beamGrad.addColorStop(1, 'rgba(254, 249, 195, 0)');
         ctx.fillStyle = beamGrad;
         ctx.beginPath();
-        ctx.moveTo(-8, -locoLenPx / 2);
-        ctx.lineTo(-68, -locoLenPx / 2 - 420);
-        ctx.lineTo(68, -locoLenPx / 2 - 420);
-        ctx.lineTo(8, -locoLenPx / 2);
+        ctx.moveTo(-6, -locoLenPx / 2);
+        ctx.lineTo(-48, -locoLenPx / 2 - 280);
+        ctx.lineTo(48, -locoLenPx / 2 - 280);
+        ctx.lineTo(6, -locoLenPx / 2);
         ctx.closePath();
         ctx.fill();
       }
@@ -493,22 +561,29 @@ export default function TopDownGameCanvas({
         const sw = locoSprite.width * 0.32;
         const sy = locoSprite.height * 0.02;
         const sh = locoSprite.height * 0.96;
-        ctx.drawImage(locoSprite, sx, sy, sw, sh, -18, -locoLenPx / 2, 36, locoLenPx);
+        ctx.drawImage(locoSprite, sx, sy, sw, sh, -13, -locoLenPx / 2, 26, locoLenPx);
       } else {
         ctx.fillStyle = '#0f296b';
         ctx.beginPath();
-        ctx.roundRect(-14, -locoLenPx / 2, 28, locoLenPx, [10, 10, 3, 3]);
+        ctx.roundRect(-10, -locoLenPx / 2, 20, locoLenPx, [8, 8, 2, 2]);
         ctx.fill();
+      }
+
+      if (derailed) {
+        ctx.fillStyle = '#ef4444';
+        for (let s = 0; s < 14; s += 1) {
+          ctx.fillRect(-16 + Math.random() * 32, -locoLenPx / 2 + Math.random() * 24, 3, 3);
+        }
       }
 
       if (horn) {
         ctx.fillStyle = '#facc15';
-        ctx.font = 'bold 12px monospace';
-        ctx.fillText('HORN!', 24, -locoLenPx / 2 + 12);
+        ctx.font = 'bold 11px monospace';
+        ctx.fillText('HORN!', 18, -locoLenPx / 2 + 10);
       }
       ctx.restore();
 
-      // 8. Weather Overlays
+      // 10. Weather Overlays
       if (weather === 'WET') {
         ctx.strokeStyle = 'rgba(186, 230, 253, 0.35)';
         ctx.lineWidth = 1.2;

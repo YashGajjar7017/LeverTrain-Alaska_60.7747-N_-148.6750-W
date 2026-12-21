@@ -77,18 +77,18 @@ test('generateBrakingCurve flags OVERSPEED_WARNING when too fast for target stop
 
 test('4-aspect signaling propagates RED -> YELLOW -> DOUBLE_YELLOW -> GREEN', () => {
   const blocks = VERTICAL_SLICE_CORRIDOR.blocks;
-  // Train occupying BLK-4 (end block)
-  const trains = [{ id: 'PLAYER', positionM: 3800, lengthM: 160 }];
+  // Train occupying BLK-5 (end block, 4000-5000m)
+  const trains = [{ id: 'PLAYER', positionM: 4300, lengthM: 160 }];
   const signals = evaluateBlockSignals(blocks, trains);
 
-  // SIG-104 is endOfLine -> RED
+  // SIG-105 is endOfLine -> RED
+  assert.equal(signals[4].aspect, ASPECTS.RED);
+  // SIG-104 protects occupied BLK-5 -> RED
   assert.equal(signals[3].aspect, ASPECTS.RED);
-  // SIG-103 protects occupied BLK-4 -> RED
-  assert.equal(signals[2].aspect, ASPECTS.RED);
-  // SIG-102 sees SIG-103 RED -> YELLOW
-  assert.equal(signals[1].aspect, ASPECTS.YELLOW);
-  // SIG-101 sees SIG-102 YELLOW -> DOUBLE_YELLOW
-  assert.equal(signals[0].aspect, ASPECTS.DOUBLE_YELLOW);
+  // SIG-103 sees SIG-104 RED -> YELLOW
+  assert.equal(signals[2].aspect, ASPECTS.YELLOW);
+  // SIG-102 sees SIG-103 YELLOW -> DOUBLE_YELLOW
+  assert.equal(signals[1].aspect, ASPECTS.DOUBLE_YELLOW);
 });
 
 test('detectSPAD catches crossing a RED signal', () => {

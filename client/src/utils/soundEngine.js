@@ -9,6 +9,7 @@ class SoundEngine {
     this.engineNodes = null;
     this.bellTimer = null;
     this.lastCrossingDing = 0;
+    this.lastRailClackM = 0;
     this.muted = false;
   }
 
@@ -92,6 +93,59 @@ class SoundEngine {
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.05, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.14);
+
+    noise.connect(filter).connect(gain).connect(ctx.destination);
+    noise.start();
+  }
+
+  /**
+   * Rhythmic rail-joint clack-clack behind the train every 18m of travel.
+   */
+  updateRailClack(positionM, speedMs) {
+    if (speedMs < 1.0) return;
+    if (Math.abs(positionM - this.lastRailClackM) >= 18) {
+      this.lastRailClackM = positionM;
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+
+      const playThud = (delay, freq) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + delay);
+        osc.frequency.exponentialRampToValueAtTime(45, ctx.currentTime + delay + 0.06);
+        const vol = Math.min(0.07, 0.015 + speedMs * 0.0015);
+        gain.gain.setValueAtTime(vol, ctx.currentTime + delay);
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + delay + 0.07);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(ctx.currentTime + delay);
+        osc.stop(ctx.currentTime + delay + 0.08);
+      };
+
+      playThud(0, 125);
+      playThud(0.09, 110);
+    }
+  }
+
+  playCrash() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const bufferSize = ctx.sampleRate * 0.65;
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i += 1) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 1.5);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(620, ctx.currentTime);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.28, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.65);
 
     noise.connect(filter).connect(gain).connect(ctx.destination);
     noise.start();
