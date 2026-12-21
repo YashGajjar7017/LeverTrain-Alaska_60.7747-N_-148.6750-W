@@ -153,9 +153,11 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
       const transitions = tel?.transitions ?? [];
       const playerLane = tel?.playerLane ?? 0;
       const platformChoice = tel?.platformChoice ?? 1;
+      const sidingLane = tel?.sidingLane ?? 0;
+      const priorityOvertake = tel?.priorityOvertake;
+      const crossingIncident = tel?.crossingIncident;
       const derailed = Boolean(tel?.derailed);
       const doorsOpen = Boolean(tel?.doorsOpen);
-      const stationStop = tel?.stationStop;
 
       // Keep world centered & rock-solid (driver steps onto StationPlatformView when 'E' is pressed)
       const pxPerM = 2.9;
@@ -232,6 +234,28 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
 
       drawTrack(centerX - TRACK_HALF_GAP_PX);
       drawTrack(centerX + TRACK_HALF_GAP_PX);
+
+      // Left Passing Siding Loop (860m..1180m) for High-Priority Express Overtake
+      if (maxM >= 840 && minM <= 1200) {
+        const sidX = centerX - TRACK_HALF_GAP_PX - 46;
+        const yIn = worldToY(860);
+        const yMid1 = worldToY(910);
+        const yMid2 = worldToY(1120);
+        const yOut = worldToY(1180);
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 2.5;
+        [-7, 7].forEach((ro) => {
+          ctx.beginPath();
+          ctx.moveTo(centerX - TRACK_HALF_GAP_PX + ro, yIn);
+          ctx.lineTo(sidX + ro, yMid1);
+          ctx.lineTo(sidX + ro, yMid2);
+          ctx.lineTo(centerX - TRACK_HALF_GAP_PX + ro, yOut);
+          ctx.stroke();
+        });
+        ctx.fillStyle = '#fde047';
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText('PASSING SIDING', sidX - 42, (yMid1 + yMid2) * 0.5);
+      }
 
       // 3b. Rail Fencing & Dense Pine Trees along both sides of the track
       const fenceLeftX = centerX - TRACK_HALF_GAP_PX - 28;
@@ -482,6 +506,11 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         drawVehicle(leftStopX - 88, xy + 4, '#cbd5e1', true);
         drawVehicle(rightStopX + 10, xy - 19, '#0284c7', false);
         drawVehicle(rightStopX + 56, xy - 19, '#f59e0b', false);
+
+        // Stalled truck on track during crossing gate failure
+        if (crossingIncident?.active && crossingIncident.crossingId === xing.id) {
+          drawVehicle(centerX - TRACK_HALF_GAP_PX - 16, xy - 7, '#facc15', true);
+        }
       });
 
       // 7. Station Platforms, Yellow Stopping Box & Animated Walking Passengers
@@ -689,6 +718,19 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         ctx.font = 'bold 9px monospace';
         ctx.fillText(ai.id, aiX - 32, topY - 5);
       });
+
+      // High-Priority Express Overtaking on Mainline
+      if (priorityOvertake?.active && priorityOvertake.stage === 'COUNTDOWN') {
+        const expX = centerX - TRACK_HALF_GAP_PX;
+        const expY = worldToY(priorityOvertake.expressPosM);
+        ctx.fillStyle = '#0284c7';
+        ctx.beginPath();
+        ctx.roundRect(expX - 12, expY, 24, 140, 6);
+        ctx.fill();
+        ctx.fillStyle = '#facc15';
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText('PRIORITY-EXP-1 (158 KM/H)', expX + 18, expY + 20);
+      }
 
       // 10. Player Train: Locomotive + 5 Visible Wagons Behind
       const locoLenM = 18;

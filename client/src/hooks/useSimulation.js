@@ -106,9 +106,16 @@ export function useSimulation() {
     doorsOpen: false,
     doorTimerS: 0,
     driverOnPlatform: false,
-    stationTimeRemainingS: 65,
+    stationTimeRemainingS: 90,
     lastSignalBlockIndex: 0,
     redSignalAlert: null,
+    overspeedAlert: null,
+    spadClearTimerS: 0,
+    crossingIncident: null,
+    crossingTriggered: false,
+    priorityOvertake: null,
+    overtakeTriggered: false,
+    sidingLane: 0, // 0 = mainline, -1 = left passing siding
     input: { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false, pantographUp: false },
     weather: WEATHER_CONDITIONS.DRY,
     incidents: [],
@@ -167,9 +174,38 @@ export function useSimulation() {
                 }
               : DEFAULT_TRAIN_SPEC;
 
+            const curSeg = VERTICAL_SLICE_CORRIDOR.segments.find(
+              (s) => sim.train.positionM >= s.startM && sim.train.positionM <= s.endM
+            );
+            const segLimitMs = curSeg?.speedLimitMs ?? 38.89;
+            const preCurve = generateBrakingCurve({
+              currentPosM: sim.train.positionM,
+              currentSpeedMs: sim.train.speedMs,
+              targetStopM: preNextSig ? preNextSig.positionM : VERTICAL_SLICE_CORRIDOR.totalLengthM,
+              targetSpeedMs: preNextSig && preNextSig.aspect !== ASPECTS.RED ? preNextSig.speedLimitMs : 0,
+              trainSpec: effectiveSpec,
+              trackSegments: VERTICAL_SLICE_CORRIDOR.segments,
+              weather: sim.weather,
+            });
+
+            if (sim.train.speedMs > segLimitMs + 2.5 || preCurve.advisoryStatus === 'ATP_INTERVENTION') {
+              sim.overspeedAlert = {
+                speedKmh: Math.round(sim.train.speedMs * 3.6),
+                limitKmh: Math.round(segLimitMs * 3.6),
+                stoppingDistM: Math.round(preCurve.stoppingDistServiceM),
+              };
+            } else if (sim.overspeedAlert && sim.train.speedMs <= segLimitMs - 1.0) {
+              sim.overspeedAlert = null;
+            }
+
             const effectiveInput =
-              sim.doorsOpen || heldAtRed || sim.redSignalAlert
-                ? { ...sim.input, throttleNotch: 0, brakeCommand: 1, emergencyBrake: Boolean(sim.redSignalAlert) }
+              sim.doorsOpen || heldAtRed || sim.redSignalAlert || sim.overspeedAlert
+                ? {
+                    ...sim.input,
+                    throttleNotch: 0,
+                    brakeCommand: 1,
+                    emergencyBrake: Boolean(sim.redSignalAlert),
+                  }
                 : sim.input;
 
             latestResult = stepPhysics(
@@ -190,19 +226,75 @@ export function useSimulation() {
               }
             }
 
-            // Signal-to-signal timer: refresh 65s budget each time a new 1km signal block is entered,
-            // and pause completely whenever waiting at a RED signal!
+            // Trigger High-Priority Express Overtake around 880m
+            if (!sim.overtakeTriggered && sim.train.positionM >= 880) {
+              sim.overtakeTriggered = true;
+              sim.priorityOvertake = {
+                active: true,
+                stage: 'PROMPT', // PROMPT -> COUNTDOWN -> DONE
+                countdownS: 10,
+                expressPosM: sim.train.positionM - 380,
+              };
+            }
+
+            if (sim.priorityOvertake && sim.priorityOvertake.active) {
+              const ov = sim.priorityOvertake;
+              if (ov.stage === 'PROMPT' && sim.sidingLane === -1 && sim.train.speedMs < 0.4) {
+                ov.stage = 'COUNTDOWN';
+              } else if (ov.stage === 'COUNTDOWN') {
+                ov.countdownS = Math.max(0, ov.countdownS - DT);
+                ov.expressPosM += 44 * DT; // 158 km/h express roaring past on mainline
+                if (ov.countdownS <= 0 && ov.expressPosM > sim.train.positionM + 140) {
+                  ov.active = false;
+                  ov.stage = 'DONE';
+                  sim.transitions = [
+                    ...sim.transitions.slice(-6),
+                    {
+                      startM: sim.train.positionM,
+                      endM: sim.train.positionM + 60,
+                      fromLane: -0.85,
+                      toLane: 0,
+                    },
+                  ];
+                  sim.sidingLane = 0;
+                }
+              }
+            }
+
+            // Trigger Walkie-Talkie Crossing Gate Failure approaching XING-2 (1520m)
+            if (!sim.crossingTriggered && sim.train.positionM >= 1520) {
+              sim.crossingTriggered = true;
+              sim.crossingIncident = {
+                active: true,
+                crossingId: 'XING-2',
+                positionM: 1750,
+                holdS: 3.0,
+              };
+            }
+
+            if (sim.crossingIncident && sim.crossingIncident.active) {
+              if (sim.train.positionM >= 1710 && sim.train.positionM <= 1760 && sim.train.speedMs < 0.5) {
+                sim.crossingIncident.holdS -= DT;
+                if (sim.crossingIncident.holdS <= 0) {
+                  sim.crossingIncident.active = false;
+                }
+              }
+            }
+
+            // Signal-to-signal timer: refresh 90s budget each 1km block,
+            // pause during RED signals, crossing incidents, or priority overtakes
             const currentBlockIdx = VERTICAL_SLICE_CORRIDOR.blocks.findIndex(
               (b) => sim.train.positionM >= b.startM && sim.train.positionM < b.endM
             );
             if (currentBlockIdx > sim.lastSignalBlockIndex) {
               sim.lastSignalBlockIndex = currentBlockIdx;
-              sim.stationTimeRemainingS = 65;
+              sim.stationTimeRemainingS = 90;
             }
 
             const nextReqStn = getNextRequiredStation(sim.train.positionM, sim.completedStations);
             const waitingAtRed = preNextSig && preNextSig.aspect === ASPECTS.RED;
-            if (nextReqStn && !sim.driverOnPlatform && !waitingAtRed) {
+            const eventPause = Boolean(sim.priorityOvertake?.active || sim.crossingIncident?.active || sim.redSignalAlert);
+            if (nextReqStn && !sim.driverOnPlatform && !waitingAtRed && !eventPause) {
               sim.stationTimeRemainingS = Math.max(0, sim.stationTimeRemainingS - DT);
               if (sim.stationTimeRemainingS <= 0) {
                 sim.missionFailed = true;
@@ -298,11 +390,11 @@ export function useSimulation() {
             if (spad) {
               sim.spadEvents = [...sim.spadEvents, { ...spad, timestamp: Date.now() }];
               sim.redSignalAlert = spad;
+              sim.spadClearTimerS = 3.5;
             }
-            if (sim.redSignalAlert && sim.train.speedMs < 0.15) {
-              // Rail collision avoidance system stopped the train; keep alert until acknowledged or signal clears
-              const passedSig = signals.find((s) => s.signalId === sim.redSignalAlert.signalId);
-              if (passedSig && passedSig.aspect === ASPECTS.GREEN) {
+            if (sim.redSignalAlert && sim.train.speedMs < 0.2) {
+              sim.spadClearTimerS -= DT;
+              if (sim.spadClearTimerS <= 0) {
                 sim.redSignalAlert = null;
               }
             }
@@ -359,6 +451,7 @@ export function useSimulation() {
             missionFailed: sim.missionFailed,
             missionFailReason: sim.missionFailReason,
             redSignalAlert: sim.redSignalAlert,
+            overspeedAlert: sim.overspeedAlert,
             nearestTrainAheadM: aheadOnLane ? Math.round(aheadOnLane.positionM - sim.train.positionM) : null,
             nearestOpposingM: opposing ? Math.round(opposing.positionM - sim.train.positionM) : null,
             stationStop: checkStationStop(
@@ -371,6 +464,9 @@ export function useSimulation() {
             doorsOpen: sim.doorsOpen,
             driverOnPlatform: sim.driverOnPlatform,
             stationTimeRemainingS: Math.ceil(sim.stationTimeRemainingS),
+            crossingIncident: sim.crossingIncident,
+            priorityOvertake: sim.priorityOvertake,
+            sidingLane: sim.sidingLane,
             forces: latestResult?.forces || { fThrottle: 0, mu: 0.35 },
             track: latestResult?.track || { gradePct: 0 },
             signals,
@@ -406,7 +502,31 @@ export function useSimulation() {
     if (hasElectronIPC()) {
       window.signallockIPC.setLane(lane);
     } else {
-      localRef.current.armedLane = lane === localRef.current.playerLane ? null : lane;
+      const sim = localRef.current;
+      if (sim.priorityOvertake?.active && sim.priorityOvertake.stage === 'PROMPT' && lane === 0) {
+        if (sim.sidingLane !== -1) {
+          sim.transitions = [
+            ...sim.transitions.slice(-6),
+            {
+              startM: sim.train.positionM,
+              endM: sim.train.positionM + 55,
+              fromLane: sim.playerLane,
+              toLane: -0.85,
+            },
+          ];
+          sim.sidingLane = -1;
+        }
+      } else if (lane === 1) {
+        // Prevent accidental head-on merge into Right Track while opposing express is nearby
+        const opposingNearby = sim.aiTrains.some(
+          (ai) => ai.lane === 1 && Math.abs(ai.positionM - sim.train.positionM) < 1600
+        );
+        if (!opposingNearby) {
+          sim.armedLane = lane === sim.playerLane ? null : lane;
+        }
+      } else {
+        sim.armedLane = lane === sim.playerLane ? null : lane;
+      }
     }
   }, []);
 
@@ -513,9 +633,16 @@ export function useSimulation() {
       localRef.current.doorsOpen = false;
       localRef.current.doorTimerS = 0;
       localRef.current.driverOnPlatform = false;
-      localRef.current.stationTimeRemainingS = 65;
+      localRef.current.stationTimeRemainingS = 90;
       localRef.current.lastSignalBlockIndex = 0;
       localRef.current.redSignalAlert = null;
+      localRef.current.overspeedAlert = null;
+      localRef.current.spadClearTimerS = 0;
+      localRef.current.crossingIncident = null;
+      localRef.current.crossingTriggered = false;
+      localRef.current.priorityOvertake = null;
+      localRef.current.overtakeTriggered = false;
+      localRef.current.sidingLane = 0;
       localRef.current.input = cleanInput;
       localRef.current.incidents = [];
       localRef.current.spadEvents = [];

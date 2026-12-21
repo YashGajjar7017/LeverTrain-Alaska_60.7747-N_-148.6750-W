@@ -28,6 +28,8 @@ export default function App() {
   const prevSpadCount = useRef(0);
   const prevAspect = useRef(null);
   const prevDerailed = useRef(false);
+  const prevCrossing = useRef(false);
+  const prevOvertakeStage = useRef(null);
   const lastThrottleStepMs = useRef(0);
 
   const spadCount = telemetry?.spadEvents?.length || 0;
@@ -35,6 +37,9 @@ export default function App() {
   const derailed = Boolean(telemetry?.derailed);
   const missionFailed = Boolean(telemetry?.missionFailed);
   const redSignalAlert = telemetry?.redSignalAlert;
+  const overspeedAlert = telemetry?.overspeedAlert;
+  const crossingIncident = telemetry?.crossingIncident;
+  const priorityOvertake = telemetry?.priorityOvertake;
 
   useEffect(() => {
     if (spadCount > prevSpadCount.current) soundEngine.playSpadAlarm();
@@ -45,6 +50,20 @@ export default function App() {
     if (derailed && !prevDerailed.current) soundEngine.playCrash();
     prevDerailed.current = derailed;
   }, [derailed]);
+
+  useEffect(() => {
+    const active = Boolean(crossingIncident?.active);
+    if (active && !prevCrossing.current) soundEngine.playWalkieTalkie();
+    prevCrossing.current = active;
+  }, [crossingIncident?.active]);
+
+  useEffect(() => {
+    const stage = priorityOvertake?.stage;
+    if (stage === 'COUNTDOWN' && prevOvertakeStage.current !== 'COUNTDOWN') {
+      soundEngine.playPassingExpressBlast();
+    }
+    prevOvertakeStage.current = stage;
+  }, [priorityOvertake?.stage]);
 
   useEffect(() => {
     if (telemetry?.train && !derailed && !missionFailed) {
@@ -152,6 +171,9 @@ export default function App() {
       } else if (k === 'h' && !e.repeat) {
         setHornActive(true);
         soundEngine.startHorn();
+      } else if (k === 'g' && !e.repeat) {
+        setHornActive(true);
+        soundEngine.startSecondHorn();
       }
     };
 
@@ -162,6 +184,9 @@ export default function App() {
       } else if (k === 'h') {
         setHornActive(false);
         soundEngine.stopHorn();
+      } else if (k === 'g') {
+        setHornActive(false);
+        soundEngine.stopSecondHorn();
       }
     };
 
@@ -322,6 +347,50 @@ export default function App() {
         </div>
       </div>
 
+      {/* Google-Maps-style 3-Sign Priority Express Overtake Prompt */}
+      {!derailed && !missionFailed && priorityOvertake?.active && (
+        <div className="overtake-banner">
+          {priorityOvertake.stage === 'PROMPT' ? (
+            <>
+              <span style={{ color: '#fde047', fontWeight: 700 }}>
+                EXPRESS APPROACHING BEHIND — SHIFT TO SIDING & STOP (0 KM/H):
+              </span>
+              <button
+                type="button"
+                className="hud-pill blink-left"
+                onClick={() => armLaneSwitch(0)}
+              >
+                ◄ LEFT SIDING (←)
+              </button>
+              <span className="hud-pill">▲ MAIN (BLOCKED)</span>
+              <span className="hud-pill">► RIGHT (OPPOSING)</span>
+            </>
+          ) : (
+            <span style={{ color: '#38bdf8', fontWeight: 700 }}>
+              EXPRESS PASSING ON MAINLINE — HOLD IN SIDING: {Math.ceil(priorityOvertake.countdownS)}s
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Walkie-Talkie Crossing Gate Failure Alert */}
+      {!derailed && !missionFailed && crossingIncident?.active && (
+        <div className="spad-overlay" style={{ top: '120px', background: 'rgba(217, 119, 6, 0.94)' }}>
+          <span>
+            📻 WALKIE-TALKIE: {crossingIncident.crossingId} GATE MALFUNCTION! OBSTACLE ON TRACK — STOP BEFORE 1750m!
+          </span>
+        </div>
+      )}
+
+      {/* Backend ATP Overspeed Intervention Alert */}
+      {!derailed && !missionFailed && !redSignalAlert && overspeedAlert && (
+        <div className="spad-overlay" style={{ top: '120px', background: 'rgba(220, 38, 38, 0.9)' }}>
+          <span>
+            ⚠ ATP OVERSPEED ({overspeedAlert.speedKmh} &gt; {overspeedAlert.limitKmh} KM/H) — AUTO-BRAKING (STOP DIST: {overspeedAlert.stoppingDistM}m)
+          </span>
+        </div>
+      )}
+
       {/* Rail Collision Avoidance System Popup (Stops train without restarting game!) */}
       {!derailed && !missionFailed && redSignalAlert && (
         <div className="spad-overlay">
@@ -358,7 +427,7 @@ export default function App() {
       <div className="hud-controls-hint">
         <div><strong>↑ (HOLD)</strong> Ramp Power • <strong>↓</strong> Normal Brake • <strong>SPACE/B</strong> E-Brake</div>
         <div><strong>P</strong> Pantograph (+25%) • <strong>1–4</strong> Platform • <strong>E</strong> Step Down</div>
-        <div><strong>← / →</strong> Crossover • <strong>V</strong> View • <strong>H</strong> Horn • <strong>R</strong> Restart</div>
+        <div><strong>← / →</strong> Crossover • <strong>V</strong> View • <strong>H / G</strong> Horns • <strong>R</strong> Restart</div>
       </div>
 
       {/* Bottom-Center: Corridor Mini-Map */}

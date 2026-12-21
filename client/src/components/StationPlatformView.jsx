@@ -92,72 +92,30 @@ export default function StationPlatformView({ telemetry, lookAngleRad, onAngleCh
       const doorsOpen = Boolean(tel?.doorsOpen);
       const trainPosM = tel?.train?.positionM ?? 2340;
 
-      // 180° pan: -PI/2 .. +PI/2 -> panOffset -1 .. +1
+      // 2. Clean 180° Platform View (no blocky train/yellow line overlay — uses realistic station artwork)
+      const horizonY = height * 0.48;
       const panNorm = st.currentAngle / (Math.PI / 2);
       const panPx = panNorm * (width * 0.24);
-      const horizonY = height * 0.48;
 
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // 1. Realistic Generated Station Platform Backdrop (panned within 180° bounds)
       if (bgLoaded) {
         const overscan = width * 0.5;
         const drawW = width + overscan;
         const drawX = -overscan * 0.5 - panPx;
         ctx.drawImage(bgImg, drawX, 0, drawW, height);
-        // Subtle blue-shaded canopy tint at upper edge
         const topTint = ctx.createLinearGradient(0, 0, 0, height * 0.28);
         topTint.addColorStop(0, 'rgba(14, 116, 144, 0.35)');
         topTint.addColorStop(1, 'rgba(14, 116, 144, 0)');
         ctx.fillStyle = topTint;
         ctx.fillRect(0, 0, width, height * 0.28);
       } else {
-        // Fallback blue canopy + grey floor + yellow line
         ctx.fillStyle = '#0f294a';
         ctx.fillRect(0, 0, width, horizonY);
         ctx.fillStyle = '#475569';
         ctx.fillRect(0, horizonY, width, height - horizonY);
       }
-
-      // 2. Yellow Trackside Safety Line & Stopped Train Engine on Right Side
-      const trainEdgeX = width * 0.72 - panPx;
-      ctx.strokeStyle = '#facc15';
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.moveTo(width * 0.58 - panPx * 0.6, horizonY + 12);
-      ctx.lineTo(trainEdgeX - 24, height);
-      ctx.stroke();
-
-      // Stopped Train Nose & Coaches on Right
-      ctx.fillStyle = '#0f296b';
-      ctx.beginPath();
-      ctx.roundRect(trainEdgeX, horizonY - 48, 340, 175, 10);
-      ctx.fill();
-      ctx.fillStyle = '#facc15';
-      ctx.fillRect(trainEdgeX, horizonY + 46, 340, 12);
-
-      // Windshield & glowing headlights
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(trainEdgeX + 14, horizonY - 30, 54, 34);
-      ctx.save();
-      ctx.shadowColor = '#fef08a';
-      ctx.shadowBlur = 22;
-      ctx.fillStyle = '#fef9c3';
-      ctx.beginPath();
-      ctx.arc(trainEdgeX + 20, horizonY + 74, 8, 0, Math.PI * 2);
-      ctx.arc(trainEdgeX + 58, horizonY + 74, 8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      // Open sliding doors indicator
-      ctx.fillStyle = doorsOpen ? '#38bdf8' : '#0284c7';
-      ctx.fillRect(trainEdgeX + 100, horizonY - 12, 36, 98);
-      ctx.fillRect(trainEdgeX + 185, horizonY - 12, 36, 98);
-
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = 'bold 11px monospace';
-      ctx.fillText(`ALASKA 390 @ ${(trainPosM / 1000).toFixed(2)}km`, trainEdgeX + 12, horizonY - 58);
 
       // 3. Departure Signal Light on Platform Pillar
       const sigX = width * 0.56 - panPx * 0.7;

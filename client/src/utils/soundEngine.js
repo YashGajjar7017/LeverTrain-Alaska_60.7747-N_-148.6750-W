@@ -6,6 +6,7 @@ class SoundEngine {
   constructor() {
     this.ctx = null;
     this.hornNodes = null;
+    this.horn2Nodes = null;
     this.engineNodes = null;
     this.bellTimer = null;
     this.lastCrossingDing = 0;
@@ -221,6 +222,83 @@ class SoundEngine {
     masterGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
     oscs.forEach((osc) => osc.stop(now + 0.14));
     this.hornNodes = null;
+  }
+
+  startSecondHorn() {
+    if (this.horn2Nodes) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const freqs = [233.08, 293.66, 349.23];
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(0.001, ctx.currentTime);
+    masterGain.gain.exponentialRampToValueAtTime(0.16, ctx.currentTime + 0.09);
+    masterGain.connect(ctx.destination);
+
+    const oscs = freqs.map((f) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, ctx.currentTime);
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(920, ctx.currentTime);
+      osc.connect(filter).connect(masterGain);
+      osc.start();
+      return osc;
+    });
+
+    this.horn2Nodes = { oscs, masterGain };
+  }
+
+  stopSecondHorn() {
+    if (!this.horn2Nodes || !this.ctx) return;
+    const { oscs, masterGain } = this.horn2Nodes;
+    const now = this.ctx.currentTime;
+    masterGain.gain.setValueAtTime(masterGain.gain.value, now);
+    masterGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    oscs.forEach((osc) => osc.stop(now + 0.16));
+    this.horn2Nodes = null;
+  }
+
+  playWalkieTalkie() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = this.ctx.currentTime;
+    [0, 0.12].forEach((offset, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(i === 0 ? 1480 : 1180, now + offset);
+      gain.gain.setValueAtTime(0.07, now + offset);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.08);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.09);
+    });
+  }
+
+  playPassingExpressBlast() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = this.ctx.currentTime;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.18, now + 0.2);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.1);
+    gain.connect(ctx.destination);
+
+    [277.18, 349.23, 415.3].forEach((f) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, now);
+      osc.frequency.linearRampToValueAtTime(f * 0.88, now + 1.1);
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1100, now);
+      osc.connect(filter).connect(gain);
+      osc.start(now);
+      osc.stop(now + 1.12);
+    });
   }
 
   playSpadAlarm() {

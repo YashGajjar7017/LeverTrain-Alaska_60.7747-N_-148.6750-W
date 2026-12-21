@@ -323,3 +323,34 @@ body,
   background: #facc15;
   border-radius: 2px;
 }
+
+/* Google-Maps-style 3-sign Priority Overtake Banner */
+.overtake-banner {
+  position: absolute;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 2px solid #38bdf8;
+  border-radius: 12px;
+  z-index: 18;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+}
+
+.blink-left {
+  background: #facc15 !important;
+  color: #090d16 !important;
+  border-color: #fef08a !important;
+  font-weight: 800;
+  animation: blinkBtn 0.6s infinite alternate;
+}
+
+@keyframes blinkBtn {
+  from { box-shadow: 0 0 6px #facc15; transform: scale(1); }
+  to { box-shadow: 0 0 18px #facc15; transform: scale(1.04); }
+}
