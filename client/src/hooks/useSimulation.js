@@ -26,11 +26,27 @@ function createInitialAITrains() {
       direction: 1,
     },
     {
+      id: 'AI-TIMBER-512',
+      lane: 0, // Further ahead on Left track
+      positionM: 3350,
+      speedMs: 14,
+      lengthM: 130,
+      direction: 1,
+    },
+    {
       id: 'AI-ALASKA-EXP',
       lane: 1, // Right track (coming DOWN from opposite end)
       positionM: 4300,
       speedMs: 22,
       lengthM: 150,
+      direction: -1,
+    },
+    {
+      id: 'AI-GLACIER-2',
+      lane: 1, // Second opposing train on Right track
+      positionM: 2200,
+      speedMs: 19,
+      lengthM: 140,
       direction: -1,
     },
   ];
@@ -113,7 +129,8 @@ export function useSimulation() {
     doorsOpen: false,
     doorTimerS: 0,
     driverOnPlatform: false,
-    stationTimeRemainingS: 95,
+    stationTimeRemainingS: 65,
+    lastSignalBlockIndex: 0,
     redSignalAlert: null,
     input: { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false },
     weather: WEATHER_CONDITIONS.DRY,
@@ -145,9 +162,29 @@ export function useSimulation() {
         while (sim.accumulator >= DT) {
           if (!sim.derailed && !sim.missionFailed) {
             const prevPos = sim.train.positionM;
-            const effectiveInput = sim.doorsOpen
-              ? { ...sim.input, throttleNotch: 0, brakeCommand: 1 }
-              : sim.input;
+
+            // Evaluate signals first so RED signal interlocks forward departure
+            const preLaneTrains = [
+              { id: 'PLAYER', positionM: sim.train.positionM, lengthM: DEFAULT_TRAIN_SPEC.lengthM },
+              ...sim.aiTrains.filter((ai) => ai.lane === sim.playerLane),
+            ];
+            const preSignals = evaluateBlockSignals(
+              VERTICAL_SLICE_CORRIDOR.blocks,
+              preLaneTrains,
+              [],
+              sim.incidents
+            );
+            const preNextSig = getNextSignalAhead(preSignals, sim.train.positionM);
+            const heldAtRed =
+              preNextSig &&
+              preNextSig.aspect === ASPECTS.RED &&
+              preNextSig.positionM - sim.train.positionM <= 35 &&
+              sim.train.speedMs < 1.5;
+
+            const effectiveInput =
+              sim.doorsOpen || heldAtRed
+                ? { ...sim.input, throttleNotch: 0, brakeCommand: 1 }
+                : sim.input;
 
             latestResult = stepPhysics(
               sim.train,
@@ -167,9 +204,19 @@ export function useSimulation() {
               }
             }
 
-            // Countdown timer to reach next required station
+            // Signal-to-signal timer: refresh 65s budget each time a new 1km signal block is entered,
+            // and pause completely whenever waiting at a RED signal!
+            const currentBlockIdx = VERTICAL_SLICE_CORRIDOR.blocks.findIndex(
+              (b) => sim.train.positionM >= b.startM && sim.train.positionM < b.endM
+            );
+            if (currentBlockIdx > sim.lastSignalBlockIndex) {
+              sim.lastSignalBlockIndex = currentBlockIdx;
+              sim.stationTimeRemainingS = 65;
+            }
+
             const nextReqStn = getNextRequiredStation(sim.train.positionM, sim.completedStations);
-            if (nextReqStn && !sim.driverOnPlatform) {
+            const waitingAtRed = preNextSig && preNextSig.aspect === ASPECTS.RED;
+            if (nextReqStn && !sim.driverOnPlatform && !waitingAtRed) {
               sim.stationTimeRemainingS = Math.max(0, sim.stationTimeRemainingS - DT);
               if (sim.stationTimeRemainingS <= 0) {
                 sim.missionFailed = true;
@@ -470,7 +517,8 @@ export function useSimulation() {
       localRef.current.doorsOpen = false;
       localRef.current.doorTimerS = 0;
       localRef.current.driverOnPlatform = false;
-      localRef.current.stationTimeRemainingS = 95;
+      localRef.current.stationTimeRemainingS = 65;
+      localRef.current.lastSignalBlockIndex = 0;
       localRef.current.redSignalAlert = null;
       localRef.current.input = cleanInput;
       localRef.current.incidents = [];

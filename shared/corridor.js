@@ -66,6 +66,9 @@ const VERTICAL_SLICE_CORRIDOR = Object.freeze({
     { id: 'BRG-1', name: 'Twentymile River Bridge', startM: 1440, endM: 1600 },
     { id: 'BRG-2', name: 'Glacier Creek Bridge', startM: 3250, endM: 3410 },
   ],
+  tunnels: [
+    { id: 'TUN-1', name: 'Portage Glacier Tunnel', startM: 2620, endM: 2820 },
+  ],
 });
 
 module.exports = {

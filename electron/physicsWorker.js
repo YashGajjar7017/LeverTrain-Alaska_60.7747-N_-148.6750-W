@@ -19,7 +19,9 @@ const replayBuffer = new ReplayRingBuffer(3600);
 function createInitialAITrains() {
   return [
     { id: 'AI-FREIGHT-204', lane: 0, positionM: 1550, speedMs: 11, lengthM: 140, direction: 1 },
+    { id: 'AI-TIMBER-512', lane: 0, positionM: 3350, speedMs: 14, lengthM: 130, direction: 1 },
     { id: 'AI-ALASKA-EXP', lane: 1, positionM: 4300, speedMs: 22, lengthM: 150, direction: -1 },
+    { id: 'AI-GLACIER-2', lane: 1, positionM: 2200, speedMs: 19, lengthM: 140, direction: -1 },
   ];
 }
 
@@ -89,7 +91,8 @@ let completedStations = [];
 let doorsOpen = false;
 let doorTimerS = 0;
 let driverOnPlatform = false;
-let stationTimeRemainingS = 95;
+let stationTimeRemainingS = 65;
+let lastSignalBlockIndex = 0;
 let redSignalAlert = null;
 
 let input = {
@@ -119,7 +122,24 @@ function tick() {
       let latestResult = null;
       if (!derailed && !missionFailed) {
         const prevPos = trainState.positionM;
-        const effectiveInput = doorsOpen ? { ...input, throttleNotch: 0, brakeCommand: 1 } : input;
+        const preLaneTrains = [
+          { id: 'PLAYER', positionM: trainState.positionM, lengthM: trainSpec.lengthM },
+          ...aiTrains.filter((ai) => ai.lane === playerLane),
+        ];
+        const preSignals = evaluateBlockSignals(
+          corridor.blocks,
+          preLaneTrains,
+          interlockingRules,
+          incidents
+        );
+        const preNextSig = getNextSignalAhead(preSignals, trainState.positionM);
+        const heldAtRed =
+          preNextSig &&
+          preNextSig.aspect === ASPECTS.RED &&
+          preNextSig.positionM - trainState.positionM <= 35 &&
+          trainState.speedMs < 1.5;
+
+        const effectiveInput = doorsOpen || heldAtRed ? { ...input, throttleNotch: 0, brakeCommand: 1 } : input;
 
         latestResult = stepPhysics(
           trainState,
@@ -139,8 +159,17 @@ function tick() {
           }
         }
 
+        const currentBlockIdx = corridor.blocks.findIndex(
+          (b) => trainState.positionM >= b.startM && trainState.positionM < b.endM
+        );
+        if (currentBlockIdx > lastSignalBlockIndex) {
+          lastSignalBlockIndex = currentBlockIdx;
+          stationTimeRemainingS = 65;
+        }
+
         const nextReqStn = getNextRequiredStation(trainState.positionM, completedStations);
-        if (nextReqStn && !driverOnPlatform) {
+        const waitingAtRed = preNextSig && preNextSig.aspect === ASPECTS.RED;
+        if (nextReqStn && !driverOnPlatform && !waitingAtRed) {
           stationTimeRemainingS = Math.max(0, stationTimeRemainingS - DT);
           if (stationTimeRemainingS <= 0) {
             missionFailed = true;
@@ -377,7 +406,8 @@ parentPort.on('message', (msg) => {
       doorsOpen = false;
       doorTimerS = 0;
       driverOnPlatform = false;
-      stationTimeRemainingS = 95;
+      stationTimeRemainingS = 65;
+      lastSignalBlockIndex = 0;
       redSignalAlert = null;
       input = { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false };
       spadEvents = [];

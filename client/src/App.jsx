@@ -24,7 +24,7 @@ export default function App() {
   const [headlightOn, setHeadlightOn] = useState(true);
   const [hornActive, setHornActive] = useState(false);
   const [handbrakeOn, setHandbrakeOn] = useState(false);
-  const [lookYaw, setLookYaw] = useState(0); // -1 (left) .. +1 (right) when on platform
+  const [lookAngleRad, setLookAngleRad] = useState(0); // Full 360° look angle on platform
   const prevSpadCount = useRef(0);
   const prevAspect = useRef(null);
   const prevDerailed = useRef(false);
@@ -76,7 +76,7 @@ export default function App() {
         if (telemetry?.driverOnPlatform) {
           exitPlatformAndDepart();
         } else {
-          setLookYaw(0);
+          setLookAngleRad(0);
           openStationDoors();
         }
         return;
@@ -84,12 +84,12 @@ export default function App() {
       if (telemetry?.driverOnPlatform) {
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
-          setLookYaw((y) => Math.max(-1, Number((y - 0.25).toFixed(2))));
+          setLookAngleRad((a) => a - 0.25);
           return;
         }
         if (e.key === 'ArrowRight') {
           e.preventDefault();
-          setLookYaw((y) => Math.min(1, Number((y + 0.25).toFixed(2))));
+          setLookAngleRad((a) => a + 0.25);
           return;
         }
         if (e.key === 'ArrowUp') {
@@ -195,7 +195,11 @@ export default function App() {
   return (
     <div className="game-viewport">
       {driverOnPlatform ? (
-        <StationPlatformView telemetry={telemetry} lookYaw={lookYaw} />
+        <StationPlatformView
+          telemetry={telemetry}
+          lookAngleRad={lookAngleRad}
+          onAngleChange={setLookAngleRad}
+        />
       ) : viewMode === 'TOP' ? (
         <TopDownGameCanvas
           telemetry={telemetry}
@@ -262,8 +266,9 @@ export default function App() {
           SIGNAL: {nextDistM}m • POS {((telemetry?.train?.positionM || 0) / 1000).toFixed(2)}km
         </span>
         {nextStation && (
-          <span style={{ fontSize: '0.78rem', color: timeLeftS <= 15 ? '#fca5a5' : '#7dd3fc' }}>
-            NEXT STN: {nextStation.name} ({(nextStation.distanceM / 1000).toFixed(2)} km) • TIME: {timeLeftS}s
+          <span style={{ fontSize: '0.78rem', color: isRed ? '#fde047' : timeLeftS <= 15 ? '#fca5a5' : '#7dd3fc' }}>
+            NEXT STN: {nextStation.name} ({(nextStation.distanceM / 1000).toFixed(2)} km) •{' '}
+            {isRed ? 'TIMER PAUSED (RED)' : `TIME: ${timeLeftS}s`}
           </span>
         )}
         {aheadDistM !== null && aheadDistM !== undefined && (

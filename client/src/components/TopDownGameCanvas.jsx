@@ -321,23 +321,32 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         ctx.fillText(`${xov.id} SWITCH`, rx + 24, (y1 + y2) * 0.5);
       });
 
-      // 5. Trackside Infrastructure: Junction Electrical Boxes & B/W Boards
+      // 5. Trackside Infrastructure: Junction Electrical Boxes, 500m Mileposts & Speed Signs
       const boxStep = 350;
       const firstBox = Math.max(200, Math.floor(minM / boxStep) * boxStep);
       for (let m = firstBox; m <= maxM; m += boxStep) {
         const by = worldToY(m);
         const bx = centerX + TRACK_HALF_GAP_PX + 28;
-        // Grey metal electrical relay cabinet
         ctx.fillStyle = '#64748b';
         ctx.fillRect(bx, by - 9, 16, 18);
         ctx.strokeStyle = '#0f172a';
         ctx.lineWidth = 1.5;
         ctx.strokeRect(bx, by - 9, 16, 18);
-        // Yellow HV bolt marker & green status LED
         ctx.fillStyle = '#facc15';
         ctx.fillRect(bx + 3, by - 5, 5, 5);
         ctx.fillStyle = '#22c55e';
         ctx.fillRect(bx + 10, by - 5, 3, 3);
+      }
+
+      const firstMile = Math.max(500, Math.floor(minM / 500) * 500);
+      for (let m = firstMile; m <= maxM; m += 500) {
+        const my = worldToY(m);
+        const mx = centerX + TRACK_HALF_GAP_PX + 54;
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(mx, my - 8, 36, 15);
+        ctx.fillStyle = '#090d16';
+        ctx.font = 'bold 9px monospace';
+        ctx.fillText(`${(m / 1000).toFixed(1)}k`, mx + 4, my + 3);
       }
 
       BW_BOARDS.forEach((b) => {
@@ -446,17 +455,48 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         const leftmostTrackX = stn.requiredStop
           ? centerX - TRACK_HALF_GAP_PX - 3 * PLATFORM_SPACING_PX
           : centerX - TRACK_HALF_GAP_PX;
-        const platX = leftmostTrackX - 72;
+        const platX = leftmostTrackX - 78;
+        const platW = 54;
         const platH = yBottom - yTop;
 
+        // Tiled concrete platform deck
         ctx.fillStyle = '#334155';
-        ctx.fillRect(platX, yTop, 46, platH);
+        ctx.fillRect(platX, yTop, platW, platH);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+        ctx.lineWidth = 1;
+        for (let ty = yTop; ty < yBottom; ty += 24) {
+          ctx.beginPath();
+          ctx.moveTo(platX, ty);
+          ctx.lineTo(platX + platW, ty);
+          ctx.stroke();
+        }
+        // Yellow tactile edge
         ctx.fillStyle = '#facc15';
-        ctx.fillRect(platX + 42, yTop, 4, platH);
+        ctx.fillRect(platX + platW - 4, yTop, 4, platH);
+
+        // Station Canopy Roof & Ticket Booth
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(platX + 4, yTop + platH * 0.22, 34, platH * 0.56);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(platX + 4, yTop + platH * 0.22, 34, platH * 0.56);
+
+        // Platform Benches & Warm Overhead Lamps
+        for (let b = 0; b < 3; b += 1) {
+          const by = yTop + 30 + b * (platH * 0.3);
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(platX + 8, by, 14, 24);
+          ctx.save();
+          ctx.fillStyle = 'rgba(254, 240, 138, 0.22)';
+          ctx.beginPath();
+          ctx.arc(platX + 34, by + 12, 18, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
 
         ctx.fillStyle = '#f8fafc';
         ctx.font = 'bold 11px sans-serif';
-        ctx.fillText(stn.name.toUpperCase(), platX - 60, yTop + platH * 0.5);
+        ctx.fillText(stn.name.toUpperCase(), platX - 65, yTop + platH * 0.5);
 
         const boxBottom = worldToY(stn.stopBoxStartM);
         const boxTop = worldToY(stn.stopBoxEndM);
@@ -508,10 +548,10 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         }
       });
 
-      // 8. Trackside 4-Aspect Signals
+      // 8. Trackside Pole + 3-Lamp Signal Head (Red / Yellow / Green)
       signals.forEach((sig) => {
         const sy = worldToY(sig.positionM);
-        if (sy < -40 || sy > height + 40) return;
+        if (sy < -60 || sy > height + 60) return;
 
         ctx.strokeStyle = sig.aspect === ASPECTS.RED ? 'rgba(239,68,68,0.75)' : 'rgba(148,163,184,0.35)';
         ctx.lineWidth = 2;
@@ -522,23 +562,51 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         ctx.stroke();
         ctx.setLineDash([]);
 
-        const postX = centerX - TRACK_HALF_GAP_PX - 28;
-        ctx.fillStyle = '#475569';
-        ctx.fillRect(postX - 3, sy - 3, 6, 6);
-
-        const color = ASPECT_COLORS[sig.aspect] || '#ef4444';
-        ctx.save();
-        ctx.shadowColor = color;
-        ctx.shadowBlur = 18;
-        ctx.fillStyle = color;
+        const poleBaseX = centerX - TRACK_HALF_GAP_PX - 34;
+        // Steel pole & cantilever arm
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(postX, sy, 6, 0, Math.PI * 2);
+        ctx.moveTo(poleBaseX - 10, sy + 14);
+        ctx.lineTo(poleBaseX - 10, sy - 22);
+        ctx.lineTo(poleBaseX + 6, sy - 22);
+        ctx.stroke();
+
+        // 3-Lamp Signal Housing (Red / Yellow / Green)
+        ctx.fillStyle = '#090d16';
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(poleBaseX - 2, sy - 38, 16, 36, 4);
         ctx.fill();
-        ctx.restore();
+        ctx.stroke();
+
+        const isRed = sig.aspect === ASPECTS.RED;
+        const isYel = sig.aspect === ASPECTS.YELLOW || sig.aspect === ASPECTS.DOUBLE_YELLOW;
+        const isGrn = sig.aspect === ASPECTS.GREEN;
+
+        [
+          { dy: -30, lit: isRed, color: '#ef4444' },
+          { dy: -20, lit: isYel, color: '#facc15' },
+          { dy: -10, lit: isGrn, color: '#22c55e' },
+        ].forEach((l) => {
+          ctx.save();
+          if (l.lit) {
+            ctx.shadowColor = l.color;
+            ctx.shadowBlur = 14;
+            ctx.fillStyle = l.color;
+          } else {
+            ctx.fillStyle = '#1e293b';
+          }
+          ctx.beginPath();
+          ctx.arc(poleBaseX + 6, sy + l.dy, 3.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        });
 
         ctx.fillStyle = '#f8fafc';
         ctx.font = 'bold 10px monospace';
-        ctx.fillText(`${sig.signalId} [${sig.aspect}]`, postX - 110, sy + 4);
+        ctx.fillText(`${sig.signalId} [${sig.aspect}]`, poleBaseX - 115, sy + 4);
       });
 
       // 9. AI Trains
@@ -689,7 +757,35 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         ctx.font = 'bold 11px monospace';
         ctx.fillText('HORN!', 18, -locoLenPx / 2 + 10);
       }
+
+      // Animated Diesel Exhaust Smoke when throttle is active
+      if ((tel?.train?.throttleNotch || 0) > 0 && !derailed) {
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.28)';
+        for (let e = 0; e < 4; e += 1) {
+          const drift = ((now * 0.04 + e * 14) % 45);
+          ctx.beginPath();
+          ctx.arc((Math.sin(now * 0.01 + e) * 3), 4 + drift, 3 + drift * 0.12, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
       ctx.restore();
+
+      // 10b. Tunnel Roof & Portal Arch (drawn over train when passing through tunnel)
+      (VERTICAL_SLICE_CORRIDOR.tunnels || []).forEach((tun) => {
+        const yBottom = worldToY(tun.startM);
+        const yTop = worldToY(tun.endM);
+        if (yBottom < -40 || yTop > height + 40) return;
+
+        const tunW = TRACK_HALF_GAP_PX * 2 + 74;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+        ctx.fillRect(centerX - tunW / 2, yTop, tunW, yBottom - yTop);
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(centerX - tunW / 2, yTop, tunW, yBottom - yTop);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText(tun.name.toUpperCase(), centerX + tunW / 2 + 10, (yTop + yBottom) * 0.5);
+      });
 
       // 11. Weather Overlays
       if (weather === 'WET') {
