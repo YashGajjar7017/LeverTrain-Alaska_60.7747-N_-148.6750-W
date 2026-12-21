@@ -19,7 +19,12 @@ const replayBuffer = new ReplayRingBuffer(3600); // 60s @ 60Hz
 let corridor = VERTICAL_SLICE_CORRIDOR;
 let weather = WEATHER_CONDITIONS.DRY;
 let trainSpec = DEFAULT_TRAIN_SPEC;
-let trainState = createInitialTrainState({ positionM: 80 });
+let trainState = createInitialTrainState({ positionM: 180 });
+let playerLane = 1;
+let aiTrains = [
+  { id: 'AI-FREIGHT-204', lane: 1, positionM: 1550, speedMs: 12, lengthM: 140, direction: 1 },
+  { id: 'AI-ALASKA-EXP', lane: 0, positionM: 4300, speedMs: 22, lengthM: 150, direction: -1 },
+];
 let input = {
   throttleNotch: 0,
   brakeCommand: 0,
@@ -55,9 +60,21 @@ function tick() {
         DT
       );
 
+      aiTrains = aiTrains.map((ai) => {
+        let nextPos = ai.positionM + ai.speedMs * ai.direction * DT;
+        if (ai.direction === 1 && nextPos > corridor.totalLengthM + 200) nextPos = 900;
+        else if (ai.direction === -1 && nextPos < -200) nextPos = corridor.totalLengthM + 100;
+        return { ...ai, positionM: nextPos };
+      });
+
+      const laneTrains = [
+        { id: 'PLAYER', positionM: nextState.positionM, lengthM: trainSpec.lengthM },
+        ...aiTrains.filter((ai) => ai.lane === playerLane),
+      ];
+
       const signals = evaluateBlockSignals(
         corridor.blocks,
-        [{ id: 'PLAYER', positionM: nextState.positionM, lengthM: trainSpec.lengthM }],
+        laneTrains,
         interlockingRules,
         incidents
       );
@@ -103,6 +120,8 @@ function tick() {
           type: 'telemetry',
           payload: {
             train: trainState,
+            playerLane,
+            aiTrains,
             forces,
             track,
             signals,
@@ -125,6 +144,9 @@ parentPort.on('message', (msg) => {
     case 'input':
       input = { ...input, ...msg.payload };
       break;
+    case 'lane':
+      playerLane = msg.payload === 0 ? 0 : 1;
+      break;
     case 'weather':
       weather = msg.payload || WEATHER_CONDITIONS.DRY;
       break;
@@ -138,7 +160,12 @@ parentPort.on('message', (msg) => {
       paused = Boolean(msg.payload);
       break;
     case 'reset':
-      trainState = createInitialTrainState({ positionM: 80 });
+      trainState = createInitialTrainState({ positionM: 180 });
+      playerLane = 1;
+      aiTrains = [
+        { id: 'AI-FREIGHT-204', lane: 1, positionM: 1550, speedMs: 12, lengthM: 140, direction: 1 },
+        { id: 'AI-ALASKA-EXP', lane: 0, positionM: 4300, speedMs: 22, lengthM: 150, direction: -1 },
+      ];
       input = { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false };
       spadEvents = [];
       incidents = [];

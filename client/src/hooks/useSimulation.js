@@ -15,10 +15,30 @@ import {
 
 const hasElectronIPC = () => typeof window !== 'undefined' && Boolean(window.signallockIPC);
 
+function createInitialAITrains() {
+  return [
+    {
+      id: 'AI-FREIGHT-204',
+      lane: 1, // Right track (same direction, slower freight ahead)
+      positionM: 1550,
+      speedMs: 12,
+      lengthM: 140,
+      direction: 1,
+    },
+    {
+      id: 'AI-ALASKA-EXP',
+      lane: 0, // Left track (opposing departure coming from opposite end)
+      positionM: 4300,
+      speedMs: 22,
+      lengthM: 150,
+      direction: -1,
+    },
+  ];
+}
+
 /**
- * Unified simulation hook:
- * - In Electron: streams 60Hz worker telemetry over IPC.
- * - In Browser: runs the exact same deterministic 60Hz @signallock/shared loop locally.
+ * Unified simulation hook with 2-track AI traffic, 4-aspect signaling,
+ * SPAD detection, and 60Hz deterministic physics.
  */
 export function useSimulation() {
   const [telemetry, setTelemetry] = useState(null);
@@ -33,7 +53,9 @@ export function useSimulation() {
   const [paused, setPausedState] = useState(false);
 
   const localRef = useRef({
-    train: createInitialTrainState({ positionM: 80 }),
+    train: createInitialTrainState({ positionM: 180 }),
+    playerLane: 1, // Start on Right Track (outbound)
+    aiTrains: createInitialAITrains(),
     input: { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false },
     weather: WEATHER_CONDITIONS.DRY,
     incidents: [],
@@ -51,7 +73,6 @@ export function useSimulation() {
       return () => unsubTelemetry();
     }
 
-    // Browser fallback fixed-timestep 60Hz loop
     let rafId;
     const loop = (now) => {
       const sim = localRef.current;
@@ -74,9 +95,26 @@ export function useSimulation() {
           );
           sim.train = latestResult.nextState;
 
+          // Advance AI trains along their respective tracks
+          sim.aiTrains = sim.aiTrains.map((ai) => {
+            let nextPos = ai.positionM + ai.speedMs * ai.direction * DT;
+            if (ai.direction === 1 && nextPos > VERTICAL_SLICE_CORRIDOR.totalLengthM + 200) {
+              nextPos = 900;
+            } else if (ai.direction === -1 && nextPos < -200) {
+              nextPos = VERTICAL_SLICE_CORRIDOR.totalLengthM + 100;
+            }
+            return { ...ai, positionM: nextPos };
+          });
+
+          // Evaluate 4-aspect signals for the player's current lane (including AI trains on that lane)
+          const laneTrains = [
+            { id: 'PLAYER', positionM: sim.train.positionM, lengthM: DEFAULT_TRAIN_SPEC.lengthM },
+            ...sim.aiTrains.filter((ai) => ai.lane === sim.playerLane),
+          ];
+
           const signals = evaluateBlockSignals(
             VERTICAL_SLICE_CORRIDOR.blocks,
-            [{ id: 'PLAYER', positionM: sim.train.positionM, lengthM: DEFAULT_TRAIN_SPEC.lengthM }],
+            laneTrains,
             [],
             sim.incidents
           );
@@ -90,9 +128,13 @@ export function useSimulation() {
         }
 
         if (latestResult) {
+          const laneTrains = [
+            { id: 'PLAYER', positionM: sim.train.positionM, lengthM: DEFAULT_TRAIN_SPEC.lengthM },
+            ...sim.aiTrains.filter((ai) => ai.lane === sim.playerLane),
+          ];
           const signals = evaluateBlockSignals(
             VERTICAL_SLICE_CORRIDOR.blocks,
-            [{ id: 'PLAYER', positionM: sim.train.positionM, lengthM: DEFAULT_TRAIN_SPEC.lengthM }],
+            laneTrains,
             [],
             sim.incidents
           );
@@ -117,6 +159,8 @@ export function useSimulation() {
 
           setTelemetry({
             train: sim.train,
+            playerLane: sim.playerLane,
+            aiTrains: sim.aiTrains,
             forces: latestResult.forces,
             track: latestResult.track,
             signals,
@@ -146,6 +190,14 @@ export function useSimulation() {
       }
       return next;
     });
+  }, []);
+
+  const setPlayerLane = useCallback((lane) => {
+    if (hasElectronIPC()) {
+      window.signallockIPC.setLane(lane);
+    } else {
+      localRef.current.playerLane = lane;
+    }
   }, []);
 
   const setWeather = useCallback((nextWeather) => {
@@ -192,7 +244,9 @@ export function useSimulation() {
     if (hasElectronIPC()) {
       window.signallockIPC.resetSimulation();
     } else {
-      localRef.current.train = createInitialTrainState({ positionM: 80 });
+      localRef.current.train = createInitialTrainState({ positionM: 180 });
+      localRef.current.aiTrains = createInitialAITrains();
+      localRef.current.playerLane = 1;
       localRef.current.input = cleanInput;
       localRef.current.incidents = [];
       localRef.current.spadEvents = [];
@@ -207,6 +261,7 @@ export function useSimulation() {
     paused,
     isElectron: hasElectronIPC(),
     updateInput,
+    setPlayerLane,
     setWeather,
     toggleIncident,
     togglePause,

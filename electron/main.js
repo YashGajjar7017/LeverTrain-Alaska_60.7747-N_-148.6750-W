@@ -49,6 +49,7 @@ app.whenReady().then(() => {
   createWindow();
 
   ipcMain.on('sim:input', (_e, payload) => physicsWorker?.postMessage({ type: 'input', payload }));
+  ipcMain.on('sim:lane', (_e, payload) => physicsWorker?.postMessage({ type: 'lane', payload }));
   ipcMain.on('sim:weather', (_e, payload) => physicsWorker?.postMessage({ type: 'weather', payload }));
   ipcMain.on('sim:incident', (_e, payload) => physicsWorker?.postMessage({ type: 'incident', payload }));
   ipcMain.on('sim:pause', (_e, payload) => physicsWorker?.postMessage({ type: 'pause', payload }));

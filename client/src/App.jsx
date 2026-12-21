@@ -10,17 +10,21 @@ export default function App() {
     input,
     weather,
     updateInput,
+    setPlayerLane,
     setWeather,
     reset,
   } = useSimulation();
 
-  const [activeLane, setActiveLane] = useState(0); // -1 Left, 0 Center, +1 Right
+  // 2-track system: 0 = Left (Return/Departure), 1 = Right (Outbound)
+  const [targetLane, setTargetLane] = useState(1);
   const [headlightOn, setHeadlightOn] = useState(true);
   const [hornActive, setHornActive] = useState(false);
   const prevSpadCount = useRef(0);
+  const prevAspect = useRef(null);
 
   const spadCount = telemetry?.spadEvents?.length || 0;
   const latestSpad = spadCount > 0 ? telemetry.spadEvents[spadCount - 1] : null;
+  const currentAspect = telemetry?.nextSignal?.aspect;
 
   useEffect(() => {
     if (spadCount > prevSpadCount.current) {
@@ -29,10 +33,23 @@ export default function App() {
     prevSpadCount.current = spadCount;
   }, [spadCount]);
 
+  useEffect(() => {
+    if (telemetry?.train) {
+      soundEngine.updateEngineSound(telemetry.train.speedMs, input.throttleNotch);
+    }
+  }, [telemetry?.train?.speedMs, input.throttleNotch]);
+
+  useEffect(() => {
+    if (currentAspect && prevAspect.current && currentAspect !== prevAspect.current) {
+      soundEngine.playSignalChime(currentAspect);
+    }
+    prevAspect.current = currentAspect;
+  }, [currentAspect]);
+
   // Arrow key driving:
   // ArrowUp: Accelerate (release brakes + notch up)
   // ArrowDown: Slow down (cut throttle + apply brakes)
-  // ArrowLeft / ArrowRight: Switch to Left / Center / Right track
+  // ArrowLeft / ArrowRight: Smooth turnout switch to Left (0) or Right (1) track
   useEffect(() => {
     const onKeyDown = (e) => {
       if (e.key === 'ArrowUp' || e.key.toLowerCase() === 'w') {
@@ -47,6 +64,7 @@ export default function App() {
       } else if (e.key === 'ArrowDown' || e.key.toLowerCase() === 's') {
         e.preventDefault();
         soundEngine.playNotchClick(300);
+        soundEngine.playBrakeHiss();
         updateInput({
           throttleNotch: 0,
           brakeCommand: Math.min(1, Number((input.brakeCommand + 0.2).toFixed(2))),
@@ -54,11 +72,13 @@ export default function App() {
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         soundEngine.playNotchClick(480);
-        setActiveLane((l) => Math.max(-1, l - 1));
+        setTargetLane(0);
+        setPlayerLane(0);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         soundEngine.playNotchClick(480);
-        setActiveLane((l) => Math.min(1, l + 1));
+        setTargetLane(1);
+        setPlayerLane(1);
       } else if (e.key === ' ') {
         e.preventDefault();
         updateInput({ emergencyBrake: !input.emergencyBrake, throttleNotch: 0 });
@@ -85,7 +105,12 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [input, updateInput]);
+  }, [input, updateInput, setPlayerLane]);
+
+  const handleReset = () => {
+    setTargetLane(1);
+    reset();
+  };
 
   const speedKmh = (telemetry?.train?.speedMs || 0) * 3.6;
   const fThrottle = telemetry?.forces?.fThrottle || 0;
@@ -94,18 +119,18 @@ export default function App() {
   const nextSignal = telemetry?.nextSignal;
   const nextDistM = nextSignal ? Math.max(0, Math.round(nextSignal.positionM - telemetry.train.positionM)) : 0;
   const aspect = nextSignal?.aspect || 'RED';
-  const laneLabel = activeLane === -1 ? 'LEFT TRACK' : activeLane === 1 ? 'RIGHT TRACK' : 'MAIN TRACK';
+  const laneLabel = targetLane === 0 ? 'LEFT TRACK (INBOUND)' : 'RIGHT TRACK (OUTBOUND)';
 
   return (
     <div className="game-viewport">
       <TopDownGameCanvas
         telemetry={telemetry}
-        activeLane={activeLane}
+        targetLane={targetLane}
         headlightOn={headlightOn}
         hornActive={hornActive}
       />
 
-      {/* Top-Left: Weather & Reset */}
+      {/* Top-Left: Track, Weather & Reset */}
       <div className="hud-top-left">
         <span className="hud-title">SignalLock</span>
         <span className="hud-pill">{laneLabel}</span>
@@ -119,7 +144,7 @@ export default function App() {
             {w}
           </button>
         ))}
-        <button type="button" className="hud-pill" onClick={reset}>
+        <button type="button" className="hud-pill" onClick={handleReset}>
           RESET
         </button>
       </div>
@@ -137,7 +162,7 @@ export default function App() {
       {latestSpad && (
         <div className="spad-overlay">
           <span>SPAD! PASSED {latestSpad.signalId} AT RED</span>
-          <button type="button" className="hud-pill" onClick={reset}>
+          <button type="button" className="hud-pill" onClick={handleReset}>
             RESET
           </button>
         </div>
@@ -146,7 +171,7 @@ export default function App() {
       {/* Bottom-Left: Key Controls */}
       <div className="hud-controls-hint">
         <div><strong>↑ / ↓</strong> Accelerate / Slow Down</div>
-        <div><strong>← / →</strong> Left / Right Track • <strong>SPACE</strong> E-Stop</div>
+        <div><strong>← / →</strong> Switch Left / Right Track • <strong>SPACE</strong> E-Stop</div>
         <div><strong>H</strong> Horn • <strong>L</strong> Light • <strong>X</strong> Sand</div>
       </div>
 
