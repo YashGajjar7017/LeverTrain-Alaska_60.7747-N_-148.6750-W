@@ -64,6 +64,8 @@ function getNextRequiredStation(trainPosM, completedList) {
         name: stn.name,
         distanceM: Math.max(0, Math.round(stn.stopBoxStartM - trainPosM)),
         stopBoxEndM: stn.stopBoxEndM,
+        assignedPlatform: stn.assignedPlatform,
+        approaching: stn.stopBoxStartM - trainPosM < 650,
       };
     }
   }
@@ -75,6 +77,7 @@ let weather = WEATHER_CONDITIONS.DRY;
 let trainSpec = DEFAULT_TRAIN_SPEC;
 let trainState = createInitialTrainState({ positionM: 180 });
 let playerLane = 0;
+let platformChoice = 1;
 let armedLane = null;
 let transitions = [];
 let aiTrains = createInitialAITrains();
@@ -150,6 +153,20 @@ function tick() {
 
         for (let i = 0; i < corridor.stations.length; i += 1) {
           const stn = corridor.stations[i];
+          if (
+            stn.requiredStop &&
+            trainState.positionM >= stn.startM + 25 &&
+            trainState.positionM <= stn.endM &&
+            platformChoice !== stn.assignedPlatform
+          ) {
+            derailed = true;
+            collisionInfo = {
+              withId: `WRONG PLATFORM P${platformChoice} (NEED P${stn.assignedPlatform})`,
+              impactKmh: Math.round(trainState.speedMs * 3.6),
+            };
+            trainState = { ...trainState, speedMs: 0, accelerationMs2: 0 };
+            break;
+          }
           if (
             stn.requiredStop &&
             !completedStations.includes(stn.id) &&
@@ -256,6 +273,7 @@ function tick() {
           payload: {
             train: trainState,
             playerLane,
+            platformChoice,
             armedLane,
             transitions,
             aiTrains,
@@ -296,6 +314,10 @@ parentPort.on('message', (msg) => {
       armedLane = target === playerLane ? null : target;
       break;
     }
+    case 'platform': {
+      platformChoice = Math.max(1, Math.min(4, Number(msg.payload) || 1));
+      break;
+    }
     case 'openDoors': {
       const stn = checkStationStop(trainState.positionM, trainState.speedMs, completedStations, doorsOpen);
       if (stn && stn.stopped && !stn.completed) {
@@ -320,6 +342,7 @@ parentPort.on('message', (msg) => {
     case 'reset':
       trainState = createInitialTrainState({ positionM: 180 });
       playerLane = 0;
+      platformChoice = 1;
       armedLane = null;
       transitions = [];
       aiTrains = createInitialAITrains();

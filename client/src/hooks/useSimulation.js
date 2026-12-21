@@ -78,6 +78,8 @@ function getNextRequiredStation(trainPosM, completedStations) {
         name: stn.name,
         distanceM: Math.max(0, Math.round(stn.stopBoxStartM - trainPosM)),
         stopBoxEndM: stn.stopBoxEndM,
+        assignedPlatform: stn.assignedPlatform,
+        approaching: stn.stopBoxStartM - trainPosM < 650,
       };
     }
   }
@@ -99,6 +101,7 @@ export function useSimulation() {
   const localRef = useRef({
     train: createInitialTrainState({ positionM: 180 }),
     playerLane: 0,
+    platformChoice: 1, // 1..4 for station split lanes
     armedLane: null,
     transitions: [],
     aiTrains: createInitialAITrains(),
@@ -181,9 +184,23 @@ export function useSimulation() {
               }
             }
 
-            // Check missed required station stop
+            // Check missed required station stop or wrong platform lane collision
             for (let i = 0; i < VERTICAL_SLICE_CORRIDOR.stations.length; i += 1) {
               const stn = VERTICAL_SLICE_CORRIDOR.stations[i];
+              if (
+                stn.requiredStop &&
+                sim.train.positionM >= stn.startM + 25 &&
+                sim.train.positionM <= stn.endM &&
+                sim.platformChoice !== stn.assignedPlatform
+              ) {
+                sim.derailed = true;
+                sim.collisionInfo = {
+                  withId: `WRONG PLATFORM P${sim.platformChoice} (NEED P${stn.assignedPlatform})`,
+                  impactKmh: Math.round(sim.train.speedMs * 3.6),
+                };
+                sim.train = { ...sim.train, speedMs: 0, accelerationMs2: 0 };
+                break;
+              }
               if (
                 stn.requiredStop &&
                 !sim.completedStations.includes(stn.id) &&
@@ -285,6 +302,7 @@ export function useSimulation() {
           setTelemetry({
             train: sim.train,
             playerLane: sim.playerLane,
+            platformChoice: sim.platformChoice,
             armedLane: sim.armedLane,
             transitions: sim.transitions,
             aiTrains: sim.aiTrains,
@@ -339,6 +357,15 @@ export function useSimulation() {
       window.signallockIPC.setLane(lane);
     } else {
       localRef.current.armedLane = lane === localRef.current.playerLane ? null : lane;
+    }
+  }, []);
+
+  const setPlatformChoice = useCallback((platformNum) => {
+    const clamped = Math.max(1, Math.min(4, platformNum));
+    if (hasElectronIPC()) {
+      window.signallockIPC.setPlatform(clamped);
+    } else {
+      localRef.current.platformChoice = clamped;
     }
   }, []);
 
@@ -403,6 +430,7 @@ export function useSimulation() {
       localRef.current.train = createInitialTrainState({ positionM: 180 });
       localRef.current.aiTrains = createInitialAITrains();
       localRef.current.playerLane = 0;
+      localRef.current.platformChoice = 1;
       localRef.current.armedLane = null;
       localRef.current.transitions = [];
       localRef.current.derailed = false;
@@ -428,6 +456,7 @@ export function useSimulation() {
     isElectron: hasElectronIPC(),
     updateInput,
     armLaneSwitch,
+    setPlatformChoice,
     openStationDoors,
     setWeather,
     toggleIncident,

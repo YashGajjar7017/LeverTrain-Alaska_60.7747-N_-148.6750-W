@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('signallockIPC', {
   sendInput: (input) => ipcRenderer.send('sim:input', input),
   setLane: (lane) => ipcRenderer.send('sim:lane', lane),
+  setPlatform: (p) => ipcRenderer.send('sim:platform', p),
   openDoors: () => ipcRenderer.send('sim:openDoors'),
   setWeather: (weather) => ipcRenderer.send('sim:weather', weather),
   triggerIncident: (incident) => ipcRenderer.send('sim:incident', incident),

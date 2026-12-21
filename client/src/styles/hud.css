@@ -219,3 +219,61 @@ body,
   gap: 12px;
   box-shadow: 0 0 24px rgba(239, 68, 68, 0.6);
 }
+
+/* Side Signal Repeater Tower */
+.signal-tower {
+  position: absolute;
+  right: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 10px;
+  background: rgba(9, 13, 22, 0.88);
+  border: 2px solid rgba(148, 163, 184, 0.25);
+  border-radius: 14px;
+  z-index: 12;
+  font-family: var(--font-mono);
+}
+
+.signal-lamp {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #1e293b;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  transition: all 0.15s ease;
+}
+
+.signal-lamp.red.lit {
+  background: #ef4444;
+  box-shadow: 0 0 18px #ef4444;
+}
+
+.signal-lamp.yellow.lit {
+  background: #facc15;
+  box-shadow: 0 0 18px #facc15;
+}
+
+.signal-lamp.green.lit {
+  background: #22c55e;
+  box-shadow: 0 0 18px #22c55e;
+}
+
+.signal-tower-label {
+  font-size: 0.64rem;
+  color: #cbd5e1;
+  text-align: center;
+}
+
+.platform-code-box {
+  background: rgba(250, 204, 21, 0.18);
+  border: 1px solid #facc15;
+  color: #fde047;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 0.8rem;
+  font-weight: 700;
+}

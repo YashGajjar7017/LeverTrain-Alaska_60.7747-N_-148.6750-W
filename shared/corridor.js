@@ -1,6 +1,6 @@
 /**
  * Default playable corridor: 5km double-track corridor with 1km signal spacing,
- * stations with yellow stopping zones, predefined crossovers, and river bridges.
+ * 4-track station splits with assigned platform codes, predefined crossovers, and river bridges.
  */
 const VERTICAL_SLICE_CORRIDOR = Object.freeze({
   id: 'corridor-alpha-5block',
@@ -13,7 +13,6 @@ const VERTICAL_SLICE_CORRIDOR = Object.freeze({
     { startM: 2500, endM: 3800, gradePct: -0.6, curveRadiusM: 0, speedLimitMs: 38.89 },
     { startM: 3800, endM: 5000, gradePct: 0.0, curveRadiusM: 1200, speedLimitMs: 25.0 },
   ],
-  // Signal every 1km (1000m)
   blocks: [
     { id: 'BLK-1', startM: 0, endM: 1000, signalId: 'SIG-101', signalPosM: 1000 },
     { id: 'BLK-2', startM: 1000, endM: 2000, signalId: 'SIG-102', signalPosM: 2000 },
@@ -22,9 +21,40 @@ const VERTICAL_SLICE_CORRIDOR = Object.freeze({
     { id: 'BLK-5', startM: 4000, endM: 5000, signalId: 'SIG-105', signalPosM: 4920, endOfLine: true },
   ],
   stations: [
-    { id: 'STN-ORIGIN', name: 'Central Terminal', startM: 0, endM: 220, stopBoxStartM: 165, stopBoxEndM: 215, requiredStop: false },
-    { id: 'STN-MID', name: 'Portage Station', startM: 2160, endM: 2380, stopBoxStartM: 2315, stopBoxEndM: 2375, requiredStop: true },
-    { id: 'STN-TERM', name: 'Harbor Junction', startM: 4650, endM: 4890, stopBoxStartM: 4820, stopBoxEndM: 4885, requiredStop: true },
+    {
+      id: 'STN-ORIGIN',
+      name: 'Central Terminal',
+      startM: 0,
+      endM: 220,
+      stopBoxStartM: 165,
+      stopBoxEndM: 215,
+      requiredStop: false,
+      assignedPlatform: 1,
+    },
+    {
+      id: 'STN-MID',
+      name: 'Portage Station',
+      splitStartM: 2020,
+      startM: 2160,
+      endM: 2380,
+      splitEndM: 2440,
+      stopBoxStartM: 2315,
+      stopBoxEndM: 2375,
+      requiredStop: true,
+      assignedPlatform: 2, // Player must route into Platform P2 (1..4)
+    },
+    {
+      id: 'STN-TERM',
+      name: 'Harbor Junction',
+      splitStartM: 4510,
+      startM: 4650,
+      endM: 4890,
+      splitEndM: 4960,
+      stopBoxStartM: 4820,
+      stopBoxEndM: 4885,
+      requiredStop: true,
+      assignedPlatform: 3, // Player must route into Platform P3 (1..4)
+    },
   ],
   crossovers: [
     { id: 'XOV-1', startM: 340, endM: 415, label: 'Terminal Throat' },
