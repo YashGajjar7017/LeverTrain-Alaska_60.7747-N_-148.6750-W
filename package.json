@@ -1,0 +1,19 @@
+{
+  "name": "signallock",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Real-time 2D desktop train signaling, physics, and dispatch game",
+  "workspaces": [
+    "shared",
+    "server",
+    "client",
+    "electron"
+  ],
+  "scripts": {
+    "test": "node --test shared/test/*.test.js",
+    "dev:server": "npm --workspace=server run dev",
+    "dev:client": "npm --workspace=client run dev",
+    "build:client": "npm --workspace=client run build",
+    "start:electron": "npm --workspace=electron start"
+  }
+}

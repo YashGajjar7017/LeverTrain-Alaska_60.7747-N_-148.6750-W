@@ -1,0 +1,14 @@
+{
+  "name": "@signallock/electron",
+  "version": "0.1.0",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {
+    "@signallock/shared": "0.1.0"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0"
+  }
+}
