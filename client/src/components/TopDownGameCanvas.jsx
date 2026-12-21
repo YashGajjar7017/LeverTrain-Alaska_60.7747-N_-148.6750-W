@@ -233,6 +233,47 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
       drawTrack(centerX - TRACK_HALF_GAP_PX);
       drawTrack(centerX + TRACK_HALF_GAP_PX);
 
+      // 3b. Rail Fencing & Dense Pine Trees along both sides of the track
+      const fenceLeftX = centerX - TRACK_HALF_GAP_PX - 28;
+      const fenceRightX = centerX + TRACK_HALF_GAP_PX + 28;
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(fenceLeftX, 0);
+      ctx.lineTo(fenceLeftX, height);
+      ctx.moveTo(fenceRightX, 0);
+      ctx.lineTo(fenceRightX, height);
+      ctx.stroke();
+
+      const firstFencePost = Math.floor(minM / 8) * 8;
+      ctx.fillStyle = '#cbd5e1';
+      for (let m = firstFencePost; m <= maxM; m += 8) {
+        const fy = worldToY(m);
+        ctx.fillRect(fenceLeftX - 2, fy - 2, 4, 4);
+        ctx.fillRect(fenceRightX - 2, fy - 2, 4, 4);
+      }
+
+      // Dense procedural evergreen trees along both outer embankments
+      const treeStep = 14;
+      const firstTree = Math.floor(minM / treeStep) * treeStep;
+      for (let m = firstTree; m <= maxM; m += treeStep) {
+        const ty = worldToY(m);
+        const seed = Math.abs(Math.sin(m * 19.31) * 43758.5453) % 1;
+        const leftTx = fenceLeftX - 35 - seed * 140;
+        const rightTx = fenceRightX + 35 + ((seed * 5.7) % 1) * 140;
+        [leftTx, rightTx].forEach((tx, idx) => {
+          const r = 10 + ((seed * (idx + 2)) % 1) * 8;
+          ctx.fillStyle = 'rgba(6, 40, 28, 0.9)';
+          ctx.beginPath();
+          ctx.arc(tx, ty, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(20, 83, 45, 0.85)';
+          ctx.beginPath();
+          ctx.arc(tx - 2, ty - 2, r * 0.65, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+
       // 4. 4-Track Station Split Lanes (P1..P4) with real ballast, sleepers & double rails
       VERTICAL_SLICE_CORRIDOR.stations.forEach((stn) => {
         if (!stn.requiredStop || !stn.splitStartM) return;
@@ -756,6 +797,19 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         ctx.fillStyle = '#facc15';
         ctx.font = 'bold 11px monospace';
         ctx.fillText('HORN!', 18, -locoLenPx / 2 + 10);
+      }
+
+      // Pantograph on roof when ELECTRIC mode (P) is active
+      if (tel?.pantographUp) {
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-7, -14);
+        ctx.lineTo(0, -24);
+        ctx.lineTo(7, -14);
+        ctx.moveTo(-9, -24);
+        ctx.lineTo(9, -24);
+        ctx.stroke();
       }
 
       // Animated Diesel Exhaust Smoke when throttle is active

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { ASPECTS, WEATHER_CONDITIONS, DEFAULT_TRAIN_SPEC } from '@signallock/shared';
+import { ASPECTS, WEATHER_CONDITIONS, DEFAULT_TRAIN_SPEC, VERTICAL_SLICE_CORRIDOR } from '@signallock/shared';
 import { useSimulation } from './hooks/useSimulation';
 import TopDownGameCanvas from './components/TopDownGameCanvas';
 import SideDrivingCanvas from './components/SideDrivingCanvas';
@@ -16,18 +16,19 @@ export default function App() {
     setPlatformChoice,
     openStationDoors,
     exitPlatformAndDepart,
+    acknowledgeRedSignal,
     setWeather,
     reset,
   } = useSimulation();
 
-  const [viewMode, setViewMode] = useState('TOP'); // 'TOP' | 'SIDE'
+  const [viewMode, setViewMode] = useState('TOP');
   const [headlightOn, setHeadlightOn] = useState(true);
   const [hornActive, setHornActive] = useState(false);
-  const [handbrakeOn, setHandbrakeOn] = useState(false);
-  const [lookAngleRad, setLookAngleRad] = useState(0); // Full 360° look angle on platform
+  const [lookAngleRad, setLookAngleRad] = useState(0);
   const prevSpadCount = useRef(0);
   const prevAspect = useRef(null);
   const prevDerailed = useRef(false);
+  const lastThrottleStepMs = useRef(0);
 
   const spadCount = telemetry?.spadEvents?.length || 0;
   const currentAspect = telemetry?.nextSignal?.aspect;
@@ -59,17 +60,21 @@ export default function App() {
     prevAspect.current = currentAspect;
   }, [currentAspect]);
 
-  // Hold ArrowUp to accelerate; release ArrowUp to coast/decelerate; B = Quick Handbrake
+  // Progressive Hold-to-Power (ArrowUp), Normal Brake (ArrowDown), Emergency Brake (Space/B), Pantograph (P)
   useEffect(() => {
     const onKeyDown = (e) => {
       const k = e.key.toLowerCase();
       if (k === 'r') {
-        setHandbrakeOn(false);
         reset();
         return;
       }
       if (k === 'v' && !e.repeat) {
         setViewMode((m) => (m === 'TOP' ? 'SIDE' : 'TOP'));
+        return;
+      }
+      if (k === 'p' && !e.repeat) {
+        soundEngine.playNotchClick(560);
+        updateInput({ pantographUp: !input.pantographUp });
         return;
       }
       if (k === 'e' && !e.repeat) {
@@ -81,34 +86,10 @@ export default function App() {
         }
         return;
       }
-      if (telemetry?.driverOnPlatform) {
-        if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          setLookAngleRad((a) => a - 0.25);
-          return;
-        }
-        if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          setLookAngleRad((a) => a + 0.25);
-          return;
-        }
-        if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          exitPlatformAndDepart();
-          setHandbrakeOn(false);
-          updateInput({ throttleNotch: 8, brakeCommand: 0, emergencyBrake: false });
-          return;
-        }
-      }
       if (k === 'b' && !e.repeat) {
-        const nextHb = !handbrakeOn;
-        setHandbrakeOn(nextHb);
+        const nextE = !input.emergencyBrake;
         soundEngine.playBrakeHiss();
-        updateInput({
-          throttleNotch: 0,
-          brakeCommand: nextHb ? 1 : 0,
-          emergencyBrake: nextHb,
-        });
+        updateInput({ throttleNotch: 0, emergencyBrake: nextE });
         return;
       }
       if (['1', '2', '3', '4'].includes(k)) {
@@ -116,17 +97,41 @@ export default function App() {
         setPlatformChoice(Number(k));
         return;
       }
+      if (telemetry?.driverOnPlatform) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          setLookAngleRad((a) => Math.max(-Math.PI / 2, a - 0.22));
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          setLookAngleRad((a) => Math.min(Math.PI / 2, a + 0.22));
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          exitPlatformAndDepart();
+          updateInput({ throttleNotch: 2, brakeCommand: 0, emergencyBrake: false });
+          return;
+        }
+      }
+
       if (e.key === 'ArrowUp' || k === 'w') {
         e.preventDefault();
-        if (!e.repeat) soundEngine.playNotchClick(480);
-        setHandbrakeOn(false);
-        updateInput({ throttleNotch: 8, brakeCommand: 0, emergencyBrake: false });
+        const now = performance.now();
+        // Ramp power notch progressively while key is held
+        if (!e.repeat || now - lastThrottleStepMs.current > 120) {
+          lastThrottleStepMs.current = now;
+          const next = Math.min(8, input.throttleNotch + 1);
+          if (next !== input.throttleNotch) soundEngine.playNotchClick(380 + next * 25);
+          updateInput({ throttleNotch: next, brakeCommand: 0, emergencyBrake: false });
+        }
       } else if (e.key === 'ArrowDown' || k === 's') {
         e.preventDefault();
         if (!e.repeat) soundEngine.playBrakeHiss();
         updateInput({
           throttleNotch: 0,
-          brakeCommand: Math.min(1, Number((input.brakeCommand + 0.25).toFixed(2))),
+          brakeCommand: Math.min(1, Number((input.brakeCommand + 0.2).toFixed(2))),
         });
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
@@ -139,8 +144,7 @@ export default function App() {
       } else if (e.key === ' ') {
         e.preventDefault();
         const nextE = !input.emergencyBrake;
-        setHandbrakeOn(nextE);
-        updateInput({ emergencyBrake: nextE, brakeCommand: nextE ? 1 : 0, throttleNotch: 0 });
+        updateInput({ emergencyBrake: nextE, throttleNotch: 0 });
       } else if (k === 'x') {
         updateInput({ sandActive: !input.sandActive });
       } else if (k === 'l' && !e.repeat) {
@@ -154,7 +158,6 @@ export default function App() {
     const onKeyUp = (e) => {
       const k = e.key.toLowerCase();
       if (e.key === 'ArrowUp' || k === 'w') {
-        // Release ArrowUp -> cut throttle so train naturally decreases speed
         updateInput({ throttleNotch: 0 });
       } else if (k === 'h') {
         setHornActive(false);
@@ -168,12 +171,17 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [input, handbrakeOn, telemetry?.driverOnPlatform, updateInput, armLaneSwitch, setPlatformChoice, openStationDoors, exitPlatformAndDepart, reset]);
+  }, [input, telemetry?.driverOnPlatform, updateInput, armLaneSwitch, setPlatformChoice, openStationDoors, exitPlatformAndDepart, reset]);
 
   const speedKmh = (telemetry?.train?.speedMs || 0) * 3.6;
+  const maxEffort = input.pantographUp
+    ? DEFAULT_TRAIN_SPEC.maxTractiveEffortN * 1.25
+    : DEFAULT_TRAIN_SPEC.maxTractiveEffortN;
   const fThrottle = telemetry?.forces?.fThrottle || 0;
-  const engineLoadPct = Math.min(100, Math.round((fThrottle / DEFAULT_TRAIN_SPEC.maxTractiveEffortN) * 100));
-  const brakePct = Math.round((telemetry?.train?.brakeCommand || 0) * 100);
+  const engineLoadPct = Math.min(100, Math.round((fThrottle / maxEffort) * 100));
+  const normalBrakePct = Math.round((input.brakeCommand || 0) * 100);
+  const emergencyActive = Boolean(input.emergencyBrake || redSignalAlert);
+
   const nextSignal = telemetry?.nextSignal;
   const nextDistM = nextSignal ? Math.max(0, Math.round(nextSignal.positionM - telemetry.train.positionM)) : 0;
   const aspect = nextSignal?.aspect || 'RED';
@@ -181,16 +189,18 @@ export default function App() {
   const platformChoice = telemetry?.platformChoice ?? 1;
   const armedLane = telemetry?.armedLane;
   const laneLabel = playerLane === 0 ? 'LEFT (UP)' : 'RIGHT (DOWN)';
-  const aheadDistM = telemetry?.nearestTrainAheadM;
   const opposingDistM = telemetry?.nearestOpposingM;
   const stationStop = telemetry?.stationStop;
   const nextStation = telemetry?.nextStation;
   const driverOnPlatform = Boolean(telemetry?.driverOnPlatform);
-  const timeLeftS = telemetry?.stationTimeRemainingS ?? 95;
+  const timeLeftS = telemetry?.stationTimeRemainingS ?? 65;
 
   const isRed = aspect === ASPECTS.RED || Boolean(redSignalAlert);
   const isYellow = aspect === ASPECTS.YELLOW || aspect === ASPECTS.DOUBLE_YELLOW;
   const isGreen = aspect === ASPECTS.GREEN && !redSignalAlert;
+
+  const posM = telemetry?.train?.positionM || 0;
+  const progressPct = Math.min(100, Math.max(0, (posM / VERTICAL_SLICE_CORRIDOR.totalLengthM) * 100));
 
   return (
     <div className="game-viewport">
@@ -214,10 +224,17 @@ export default function App() {
         />
       )}
 
-      {/* Top-Left: Track, View Toggle, Weather & Restart */}
+      {/* Top-Left: Track, Electric/Diesel Mode, View Toggle, Weather & Restart */}
       <div className="hud-top-left">
         <span className="hud-title">SignalLock</span>
         <span className="hud-pill">{laneLabel}</span>
+        <button
+          type="button"
+          className={`hud-pill ${input.pantographUp ? 'active' : ''}`}
+          onClick={() => updateInput({ pantographUp: !input.pantographUp })}
+        >
+          {input.pantographUp ? 'ELECTRIC +25% (P)' : 'DIESEL (P)'}
+        </button>
         <button
           type="button"
           className="hud-pill active"
@@ -240,19 +257,12 @@ export default function App() {
             {w}
           </button>
         ))}
-        <button
-          type="button"
-          className="hud-pill"
-          onClick={() => {
-            setHandbrakeOn(false);
-            reset();
-          }}
-        >
+        <button type="button" className="hud-pill" onClick={reset}>
           RESTART (R)
         </button>
       </div>
 
-      {/* Top-Right: Platform Routing Code, Signal, Train Ahead */}
+      {/* Top-Right: Platform Code, Signal, Timer */}
       <div className="hud-top-right">
         {nextStation && nextStation.approaching && (
           <div className="platform-code-box">
@@ -263,17 +273,12 @@ export default function App() {
           {nextSignal ? `${nextSignal.signalId}: ${aspect}` : 'TERMINUS'}
         </span>
         <span style={{ fontSize: '0.78rem', color: '#cbd5e1' }}>
-          SIGNAL: {nextDistM}m • POS {((telemetry?.train?.positionM || 0) / 1000).toFixed(2)}km
+          SIGNAL: {nextDistM}m • POS {(posM / 1000).toFixed(2)}km
         </span>
         {nextStation && (
           <span style={{ fontSize: '0.78rem', color: isRed ? '#fde047' : timeLeftS <= 15 ? '#fca5a5' : '#7dd3fc' }}>
             NEXT STN: {nextStation.name} ({(nextStation.distanceM / 1000).toFixed(2)} km) •{' '}
             {isRed ? 'TIMER PAUSED (RED)' : `TIME: ${timeLeftS}s`}
-          </span>
-        )}
-        {aheadDistM !== null && aheadDistM !== undefined && (
-          <span style={{ fontSize: '0.78rem', color: '#fde047' }}>
-            TRAIN AHEAD: {(aheadDistM / 1000).toFixed(2)} km ({aheadDistM}m)
           </span>
         )}
         {opposingDistM !== null && opposingDistM !== undefined && (
@@ -295,19 +300,19 @@ export default function App() {
                 : stationStop.completed
                 ? `${stationStop.stationName}: COMPLETE`
                 : stationStop.stopped
-                ? 'PRESS (E) TO OPEN DOORS'
+                ? 'PRESS (E) TO STEP DOWN'
                 : `${stationStop.stationName}: STOP IN YELLOW BOX`}
             </span>
             {stationStop.stopped && !stationStop.completed && (
               <button type="button" className="hud-pill active" onClick={openStationDoors}>
-                OPEN DOORS (E)
+                STEP DOWN (E)
               </button>
             )}
           </div>
         )}
       </div>
 
-      {/* Right-Side Signal Repeater Tower (Red / Yellow / Green + Skip Violation) */}
+      {/* Right-Side Signal Repeater Tower */}
       <div className="signal-tower">
         <div className={`signal-lamp red ${isRed ? 'lit' : ''}`} />
         <div className={`signal-lamp yellow ${isYellow && !isRed ? 'lit' : ''}`} />
@@ -317,12 +322,23 @@ export default function App() {
         </div>
       </div>
 
-      {/* Big Red Alerts */}
-      {derailed && (
+      {/* Rail Collision Avoidance System Popup (Stops train without restarting game!) */}
+      {!derailed && !missionFailed && redSignalAlert && (
         <div className="spad-overlay">
           <span>
-            COLLISION & DERAILED! {telemetry.collisionInfo?.withId}
+            ⚠ RAIL COLLISION SYSTEM STOPPED TRAIN AT {redSignalAlert.signalId} (RED SIGNAL) — WAIT OR CONTINUE
           </span>
+          {(telemetry?.train?.speedMs || 0) < 0.3 && (
+            <button type="button" className="hud-pill active" onClick={acknowledgeRedSignal}>
+              CONTINUE
+            </button>
+          )}
+        </div>
+      )}
+
+      {derailed && (
+        <div className="spad-overlay">
+          <span>COLLISION & DERAILED! {telemetry.collisionInfo?.withId}</span>
           <button type="button" className="hud-pill" onClick={reset}>
             RESTART
           </button>
@@ -338,22 +354,33 @@ export default function App() {
         </div>
       )}
 
-      {!derailed && !missionFailed && redSignalAlert && (
-        <div className="spad-overlay">
-          <span>
-            ⚠ RED SIGNAL VIOLATION ({redSignalAlert.signalId}) — STOP THE TRAIN & WAIT FOR GREEN SIGNAL!
-          </span>
-        </div>
-      )}
-
       {/* Bottom-Left: Key Controls */}
       <div className="hud-controls-hint">
-        <div><strong>↑ (HOLD)</strong> Accelerate / Release to Slow • <strong>B</strong> Handbrake</div>
-        <div><strong>1–4</strong> Platform Track • <strong>← / →</strong> Crossover • <strong>E</strong> Doors</div>
-        <div><strong>V</strong> Switch View • <strong>H</strong> Horn • <strong>R</strong> Restart</div>
+        <div><strong>↑ (HOLD)</strong> Ramp Power • <strong>↓</strong> Normal Brake • <strong>SPACE/B</strong> E-Brake</div>
+        <div><strong>P</strong> Pantograph (+25%) • <strong>1–4</strong> Platform • <strong>E</strong> Step Down</div>
+        <div><strong>← / →</strong> Crossover • <strong>V</strong> View • <strong>H</strong> Horn • <strong>R</strong> Restart</div>
       </div>
 
-      {/* Bottom-Right: Speedometer, Engine Load & Handbrake */}
+      {/* Bottom-Center: Corridor Mini-Map */}
+      <div className="hud-minimap">
+        <div className="bar-label">
+          <span>CORRIDOR MAP (0.0 – 5.0 KM)</span>
+          <span>{(posM / 1000).toFixed(2)} km</span>
+        </div>
+        <div className="minimap-track">
+          {VERTICAL_SLICE_CORRIDOR.stations.map((stn) => (
+            <div
+              key={stn.id}
+              className="minimap-stn"
+              title={stn.name}
+              style={{ left: `${(stn.startM / VERTICAL_SLICE_CORRIDOR.totalLengthM) * 100}%` }}
+            />
+          ))}
+          <div className="minimap-dot" style={{ left: `${progressPct}%` }} />
+        </div>
+      </div>
+
+      {/* Bottom-Right: Speedometer, Progressive Power, Normal Brake & Emergency Brake */}
       <div className="hud-gauges">
         <div className="speed-dial">
           <div className="speed-number">{Math.round(speedKmh)}</div>
@@ -363,7 +390,7 @@ export default function App() {
         <div className="load-bars">
           <div className="bar-group">
             <div className="bar-label">
-              <span>ENGINE LOAD (N{input.throttleNotch})</span>
+              <span>POWER (N{input.throttleNotch}/8)</span>
               <span>{engineLoadPct}%</span>
             </div>
             <div className="bar-track">
@@ -371,7 +398,7 @@ export default function App() {
                 className="bar-fill"
                 style={{
                   width: `${engineLoadPct}%`,
-                  background: engineLoadPct > 85 ? '#f59e0b' : '#38bdf8',
+                  background: input.pantographUp ? '#22c55e' : '#38bdf8',
                 }}
               />
             </div>
@@ -379,16 +406,26 @@ export default function App() {
 
           <div className="bar-group">
             <div className="bar-label">
-              <span>{handbrakeOn ? 'HANDBRAKE LOCKED' : 'BRAKE'}</span>
-              <span>{brakePct}%</span>
+              <span>NORMAL BRAKE</span>
+              <span>{normalBrakePct}%</span>
             </div>
             <div className="bar-track">
               <div
                 className="bar-fill"
-                style={{
-                  width: `${brakePct}%`,
-                  background: '#ef4444',
-                }}
+                style={{ width: `${normalBrakePct}%`, background: '#f59e0b' }}
+              />
+            </div>
+          </div>
+
+          <div className="bar-group">
+            <div className="bar-label">
+              <span>EMERGENCY BRAKE</span>
+              <span>{emergencyActive ? 'ENGAGED' : 'OFF'}</span>
+            </div>
+            <div className="bar-track">
+              <div
+                className="bar-fill"
+                style={{ width: emergencyActive ? '100%' : '0%', background: '#ef4444' }}
               />
             </div>
           </div>

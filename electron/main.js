@@ -53,6 +53,7 @@ app.whenReady().then(() => {
   ipcMain.on('sim:platform', (_e, payload) => physicsWorker?.postMessage({ type: 'platform', payload }));
   ipcMain.on('sim:openDoors', () => physicsWorker?.postMessage({ type: 'openDoors' }));
   ipcMain.on('sim:exitPlatform', () => physicsWorker?.postMessage({ type: 'exitPlatform' }));
+  ipcMain.on('sim:ackRed', () => physicsWorker?.postMessage({ type: 'ackRed' }));
   ipcMain.on('sim:weather', (_e, payload) => physicsWorker?.postMessage({ type: 'weather', payload }));
   ipcMain.on('sim:incident', (_e, payload) => physicsWorker?.postMessage({ type: 'incident', payload }));
   ipcMain.on('sim:pause', (_e, payload) => physicsWorker?.postMessage({ type: 'pause', payload }));

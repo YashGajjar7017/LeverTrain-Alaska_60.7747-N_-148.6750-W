@@ -18,10 +18,7 @@ const replayBuffer = new ReplayRingBuffer(3600);
 
 function createInitialAITrains() {
   return [
-    { id: 'AI-FREIGHT-204', lane: 0, positionM: 1550, speedMs: 11, lengthM: 140, direction: 1 },
-    { id: 'AI-TIMBER-512', lane: 0, positionM: 3350, speedMs: 14, lengthM: 130, direction: 1 },
     { id: 'AI-ALASKA-EXP', lane: 1, positionM: 4300, speedMs: 22, lengthM: 150, direction: -1 },
-    { id: 'AI-GLACIER-2', lane: 1, positionM: 2200, speedMs: 19, lengthM: 140, direction: -1 },
   ];
 }
 
@@ -100,6 +97,7 @@ let input = {
   brakeCommand: 0,
   emergencyBrake: false,
   sandActive: false,
+  pantographUp: false,
 };
 let incidents = [];
 let interlockingRules = [];
@@ -139,12 +137,24 @@ function tick() {
           preNextSig.positionM - trainState.positionM <= 35 &&
           trainState.speedMs < 1.5;
 
-        const effectiveInput = doorsOpen || heldAtRed ? { ...input, throttleNotch: 0, brakeCommand: 1 } : input;
+        const effectiveSpec = input.pantographUp
+          ? {
+              ...trainSpec,
+              maxTractiveEffortN: trainSpec.maxTractiveEffortN * 1.25,
+              maxPowerW: trainSpec.maxPowerW * 1.25,
+              maxSpeedMs: trainSpec.maxSpeedMs * 1.15,
+            }
+          : trainSpec;
+
+        const effectiveInput =
+          doorsOpen || heldAtRed || redSignalAlert
+            ? { ...input, throttleNotch: 0, brakeCommand: 1, emergencyBrake: Boolean(redSignalAlert) }
+            : input;
 
         latestResult = stepPhysics(
           trainState,
           effectiveInput,
-          trainSpec,
+          effectiveSpec,
           corridor.segments,
           weather,
           DT
@@ -315,6 +325,7 @@ function tick() {
             train: trainState,
             playerLane,
             platformChoice,
+            pantographUp: Boolean(input.pantographUp),
             armedLane,
             transitions,
             aiTrains,
@@ -377,6 +388,10 @@ parentPort.on('message', (msg) => {
     case 'exitPlatform': {
       driverOnPlatform = false;
       doorsOpen = false;
+      break;
+    }
+    case 'ackRed': {
+      redSignalAlert = null;
       break;
     }
     case 'weather':

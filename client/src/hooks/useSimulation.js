@@ -18,35 +18,11 @@ const hasElectronIPC = () => typeof window !== 'undefined' && Boolean(window.sig
 function createInitialAITrains() {
   return [
     {
-      id: 'AI-FREIGHT-204',
-      lane: 0, // Left track (going UP, slower freight ahead of player)
-      positionM: 1550,
-      speedMs: 11,
-      lengthM: 140,
-      direction: 1,
-    },
-    {
-      id: 'AI-TIMBER-512',
-      lane: 0, // Further ahead on Left track
-      positionM: 3350,
-      speedMs: 14,
-      lengthM: 130,
-      direction: 1,
-    },
-    {
       id: 'AI-ALASKA-EXP',
       lane: 1, // Right track (coming DOWN from opposite end)
       positionM: 4300,
       speedMs: 22,
       lengthM: 150,
-      direction: -1,
-    },
-    {
-      id: 'AI-GLACIER-2',
-      lane: 1, // Second opposing train on Right track
-      positionM: 2200,
-      speedMs: 19,
-      lengthM: 140,
       direction: -1,
     },
   ];
@@ -109,6 +85,7 @@ export function useSimulation() {
     brakeCommand: 0,
     emergencyBrake: false,
     sandActive: false,
+    pantographUp: false,
   });
   const [weather, setWeatherState] = useState(WEATHER_CONDITIONS.DRY);
   const [incidents, setIncidentsState] = useState([]);
@@ -132,7 +109,7 @@ export function useSimulation() {
     stationTimeRemainingS: 65,
     lastSignalBlockIndex: 0,
     redSignalAlert: null,
-    input: { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false },
+    input: { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false, pantographUp: false },
     weather: WEATHER_CONDITIONS.DRY,
     incidents: [],
     spadEvents: [],
@@ -181,15 +158,24 @@ export function useSimulation() {
               preNextSig.positionM - sim.train.positionM <= 35 &&
               sim.train.speedMs < 1.5;
 
+            const effectiveSpec = sim.input.pantographUp
+              ? {
+                  ...DEFAULT_TRAIN_SPEC,
+                  maxTractiveEffortN: DEFAULT_TRAIN_SPEC.maxTractiveEffortN * 1.25,
+                  maxPowerW: DEFAULT_TRAIN_SPEC.maxPowerW * 1.25,
+                  maxSpeedMs: DEFAULT_TRAIN_SPEC.maxSpeedMs * 1.15,
+                }
+              : DEFAULT_TRAIN_SPEC;
+
             const effectiveInput =
-              sim.doorsOpen || heldAtRed
-                ? { ...sim.input, throttleNotch: 0, brakeCommand: 1 }
+              sim.doorsOpen || heldAtRed || sim.redSignalAlert
+                ? { ...sim.input, throttleNotch: 0, brakeCommand: 1, emergencyBrake: Boolean(sim.redSignalAlert) }
                 : sim.input;
 
             latestResult = stepPhysics(
               sim.train,
               effectiveInput,
-              DEFAULT_TRAIN_SPEC,
+              effectiveSpec,
               VERTICAL_SLICE_CORRIDOR.segments,
               sim.weather,
               DT
@@ -313,9 +299,10 @@ export function useSimulation() {
               sim.spadEvents = [...sim.spadEvents, { ...spad, timestamp: Date.now() }];
               sim.redSignalAlert = spad;
             }
-            if (sim.redSignalAlert) {
+            if (sim.redSignalAlert && sim.train.speedMs < 0.15) {
+              // Rail collision avoidance system stopped the train; keep alert until acknowledged or signal clears
               const passedSig = signals.find((s) => s.signalId === sim.redSignalAlert.signalId);
-              if (sim.train.speedMs < 0.25 && passedSig && passedSig.aspect === ASPECTS.GREEN) {
+              if (passedSig && passedSig.aspect === ASPECTS.GREEN) {
                 sim.redSignalAlert = null;
               }
             }
@@ -363,6 +350,7 @@ export function useSimulation() {
             train: sim.train,
             playerLane: sim.playerLane,
             platformChoice: sim.platformChoice,
+            pantographUp: Boolean(sim.input.pantographUp),
             armedLane: sim.armedLane,
             transitions: sim.transitions,
             aiTrains: sim.aiTrains,
@@ -459,6 +447,14 @@ export function useSimulation() {
     }
   }, []);
 
+  const acknowledgeRedSignal = useCallback(() => {
+    if (hasElectronIPC()) {
+      window.signallockIPC.ackRed();
+    } else {
+      localRef.current.redSignalAlert = null;
+    }
+  }, []);
+
   const setWeather = useCallback((nextWeather) => {
     setWeatherState(nextWeather);
     if (hasElectronIPC()) {
@@ -538,6 +534,7 @@ export function useSimulation() {
     setPlatformChoice,
     openStationDoors,
     exitPlatformAndDepart,
+    acknowledgeRedSignal,
     setWeather,
     toggleIncident,
     togglePause,

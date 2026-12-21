@@ -8,35 +8,44 @@ const ASPECT_COLORS = {
   [ASPECTS.RED]: '#ef4444',
 };
 
+const clamp180 = (rad) => Math.max(-Math.PI / 2, Math.min(Math.PI / 2, rad));
+
 /**
- * Framed 360-Degree First-Person Station Platform View.
- * Clean bordered viewport with converging 3D/4D perspective tiles, ribbed canopy arches,
- * ticking station clock, digital departure board, animated steam/exhaust, stalls, benches,
- * and randomly walking passengers with luggage.
+ * 180-Degree Realistic Station Platform View (-90° Left to +90° Right).
+ * Uses the generated Alaskan station artwork with blue-shaded canopy & pillars,
+ * grey tiled floor with benches, yellow trackside safety line, animated passengers,
+ * and overhead departure signal.
  */
 export default function StationPlatformView({ telemetry, lookAngleRad, onAngleChange }) {
   const canvasRef = useRef(null);
   const stateRef = useRef({
     telemetry,
-    targetAngle: lookAngleRad,
-    currentAngle: lookAngleRad,
+    targetAngle: clamp180(lookAngleRad),
+    currentAngle: clamp180(lookAngleRad),
     dragging: false,
     lastMouseX: 0,
   });
 
   stateRef.current.telemetry = telemetry;
-  stateRef.current.targetAngle = lookAngleRad;
+  stateRef.current.targetAngle = clamp180(lookAngleRad);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
 
-    const npcs = Array.from({ length: 14 }, (_, idx) => ({
+    const bgImg = new Image();
+    let bgLoaded = false;
+    bgImg.src = './assets/station_platform_180.jpg';
+    bgImg.onload = () => {
+      bgLoaded = true;
+    };
+
+    const npcs = Array.from({ length: 10 }, (_, idx) => ({
       id: idx,
-      angle: (idx / 14) * Math.PI * 2,
-      dist: 0.32 + Math.random() * 0.55,
-      velAngle: (Math.random() - 0.5) * 0.08,
+      xFrac: 0.15 + Math.random() * 0.65,
+      dist: 0.35 + Math.random() * 0.55,
+      velX: (Math.random() - 0.5) * 0.04,
       color: ['#38bdf8', '#f472b6', '#4ade80', '#fb923c', '#a78bfa', '#facc15'][idx % 6],
       hasBag: idx % 3 === 0,
       phase: Math.random() * Math.PI * 2,
@@ -50,7 +59,7 @@ export default function StationPlatformView({ telemetry, lookAngleRad, onAngleCh
       if (!stateRef.current.dragging) return;
       const dx = e.clientX - stateRef.current.lastMouseX;
       stateRef.current.lastMouseX = e.clientX;
-      onAngleChange((a) => a - dx * 0.005);
+      onAngleChange((a) => clamp180(a - dx * 0.004));
     };
     const onMouseUp = () => {
       stateRef.current.dragging = false;
@@ -80,270 +89,116 @@ export default function StationPlatformView({ telemetry, lookAngleRad, onAngleCh
 
       const tel = st.telemetry;
       const aspect = tel?.nextSignal?.aspect || ASPECTS.GREEN;
-      const stationName = tel?.stationStop?.stationName || 'PORTAGE STATION';
       const doorsOpen = Boolean(tel?.doorsOpen);
       const trainPosM = tel?.train?.positionM ?? 2340;
-      const horizonY = height * 0.44;
-      const fovRad = Math.PI * 0.56;
 
-      const angleDiff = (worldAngle) => {
-        let d = (worldAngle - st.currentAngle) % (Math.PI * 2);
-        if (d > Math.PI) d -= Math.PI * 2;
-        if (d < -Math.PI) d += Math.PI * 2;
-        return d;
-      };
-      const worldToScreenX = (worldAngle) =>
-        width * 0.5 + (angleDiff(worldAngle) / (fovRad * 0.5)) * (width * 0.5);
+      // 180° pan: -PI/2 .. +PI/2 -> panOffset -1 .. +1
+      const panNorm = st.currentAngle / (Math.PI / 2);
+      const panPx = panNorm * (width * 0.24);
+      const horizonY = height * 0.48;
 
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // 1. Deep Atmospheric Sky & Swaying Alaska Pines / Mountains
-      const skyGrad = ctx.createLinearGradient(0, 0, 0, horizonY);
-      skyGrad.addColorStop(0, '#050b18');
-      skyGrad.addColorStop(0.65, '#112445');
-      skyGrad.addColorStop(1, '#25446b');
-      ctx.fillStyle = skyGrad;
-      ctx.fillRect(0, 0, width, horizonY);
-
-      for (let i = 0; i < 12; i += 1) {
-        const peakAngle = (i / 12) * Math.PI * 2;
-        const sx = worldToScreenX(peakAngle);
-        if (sx < -260 || sx > width + 260) continue;
-        ctx.fillStyle = i % 2 === 0 ? '#162238' : '#1e2c44';
-        ctx.beginPath();
-        ctx.moveTo(sx - 200, horizonY);
-        ctx.lineTo(sx, horizonY - 125 - (i % 3) * 28);
-        ctx.lineTo(sx + 200, horizonY);
-        ctx.closePath();
-        ctx.fill();
-      }
-
-      // 2. Converging 3D Perspective Platform Floor
-      const floorGrad = ctx.createLinearGradient(0, horizonY, 0, height);
-      floorGrad.addColorStop(0, '#182234');
-      floorGrad.addColorStop(1, '#2c394f');
-      ctx.fillStyle = floorGrad;
-      ctx.fillRect(0, horizonY, width, height - horizonY);
-
-      // Perspective tile grid converging to horizon
-      const vanishX = worldToScreenX(0);
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
-      ctx.lineWidth = 1;
-      for (let y = horizonY + 14; y < height; y += 34) {
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(width, y);
-        ctx.stroke();
-      }
-      for (let r = -6; r <= 6; r += 1) {
-        ctx.beginPath();
-        ctx.moveTo(vanishX, horizonY);
-        ctx.lineTo(vanishX + r * 240, height);
-        ctx.stroke();
-      }
-
-      // Overhead Steel Canopy Arches & Warm Lamps
-      for (let a = 0; a < 8; a += 1) {
-        const archAngle = (a / 8) * Math.PI * 2;
-        const ax = worldToScreenX(archAngle);
-        if (ax < -180 || ax > width + 180) continue;
-        ctx.strokeStyle = 'rgba(71, 85, 105, 0.55)';
-        ctx.lineWidth = 5;
-        ctx.beginPath();
-        ctx.moveTo(ax, horizonY - 10);
-        ctx.lineTo(ax, horizonY - 185);
-        ctx.stroke();
-
-        // Warm overhead station lamp glow
-        ctx.save();
-        ctx.fillStyle = 'rgba(254, 240, 138, 0.22)';
-        ctx.beginPath();
-        ctx.arc(ax, horizonY - 160, 32, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#fef9c3';
-        ctx.beginPath();
-        ctx.arc(ax, horizonY - 160, 5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // 3. Train Engine & Wagons (Positioned by Player Coordinate)
-      const engineScreenX = worldToScreenX(0.32);
-      if (engineScreenX > -420 && engineScreenX < width + 420) {
-        const trainRightX = worldToScreenX(Math.PI * 0.88);
-        const bodyW = Math.max(280, Math.abs(trainRightX - engineScreenX));
-
-        ctx.fillStyle = '#0f296b';
-        ctx.beginPath();
-        ctx.roundRect(engineScreenX - 60, horizonY - 56, 220, 150, 10);
-        ctx.fill();
-        ctx.fillStyle = '#facc15';
-        ctx.fillRect(engineScreenX - 60, horizonY + 34, 220, 12);
-
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(engineScreenX - 42, horizonY - 36, 64, 34);
-        ctx.save();
-        ctx.shadowColor = '#fef08a';
-        ctx.shadowBlur = 24;
-        ctx.fillStyle = '#fef9c3';
-        ctx.beginPath();
-        ctx.arc(engineScreenX - 36, horizonY + 60, 8, 0, Math.PI * 2);
-        ctx.arc(engineScreenX + 10, horizonY + 60, 8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-
-        // Animated diesel heat/exhaust rising from engine roof
-        ctx.fillStyle = 'rgba(203, 213, 225, 0.25)';
-        for (let s = 0; s < 5; s += 1) {
-          const rise = ((now * 0.03 + s * 18) % 65);
-          ctx.beginPath();
-          ctx.arc(engineScreenX + 60 + Math.sin(now * 0.005 + s) * 8, horizonY - 62 - rise, 6 + rise * 0.12, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        ctx.fillStyle = '#1e3a8a';
-        ctx.fillRect(engineScreenX + 165, horizonY - 48, bodyW, 140);
-        ctx.fillStyle = '#facc15';
-        ctx.fillRect(engineScreenX + 165, horizonY + 34, bodyW, 10);
-
-        for (let d = 0; d < 4; d += 1) {
-          const dx = engineScreenX + 195 + d * 115;
-          ctx.fillStyle = doorsOpen ? '#38bdf8' : '#0284c7';
-          ctx.fillRect(dx, horizonY - 18, 34, 92);
-        }
-
-        ctx.fillStyle = '#e2e8f0';
-        ctx.font = 'bold 10px monospace';
-        ctx.fillText(`ALASKA 390 @ ${(trainPosM / 1000).toFixed(2)}km`, engineScreenX - 40, horizonY - 68);
-      }
-
-      // 4. Overhead 3-Lamp Signal Gantry Ahead (Angle ~ 0)
-      const sigX = worldToScreenX(0.02);
-      if (sigX > -120 && sigX < width + 120) {
+      // 1. Realistic Generated Station Platform Backdrop (panned within 180° bounds)
+      if (bgLoaded) {
+        const overscan = width * 0.5;
+        const drawW = width + overscan;
+        const drawX = -overscan * 0.5 - panPx;
+        ctx.drawImage(bgImg, drawX, 0, drawW, height);
+        // Subtle blue-shaded canopy tint at upper edge
+        const topTint = ctx.createLinearGradient(0, 0, 0, height * 0.28);
+        topTint.addColorStop(0, 'rgba(14, 116, 144, 0.35)');
+        topTint.addColorStop(1, 'rgba(14, 116, 144, 0)');
+        ctx.fillStyle = topTint;
+        ctx.fillRect(0, 0, width, height * 0.28);
+      } else {
+        // Fallback blue canopy + grey floor + yellow line
+        ctx.fillStyle = '#0f294a';
+        ctx.fillRect(0, 0, width, horizonY);
         ctx.fillStyle = '#475569';
-        ctx.fillRect(sigX - 4, horizonY - 115, 8, 115);
-        ctx.fillStyle = '#090d16';
-        ctx.strokeStyle = '#64748b';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.roundRect(sigX - 18, horizonY - 196, 36, 86, 6);
-        ctx.fill();
-        ctx.stroke();
-
-        const isRed = aspect === ASPECTS.RED;
-        const isYel = aspect === ASPECTS.YELLOW || aspect === ASPECTS.DOUBLE_YELLOW;
-        const isGrn = aspect === ASPECTS.GREEN;
-        [
-          { y: -176, lit: isRed, color: '#ef4444' },
-          { y: -153, lit: isYel, color: '#facc15' },
-          { y: -130, lit: isGrn, color: '#22c55e' },
-        ].forEach((l) => {
-          ctx.save();
-          ctx.fillStyle = l.lit ? l.color : '#1e293b';
-          if (l.lit) {
-            ctx.shadowColor = l.color;
-            ctx.shadowBlur = 22;
-          }
-          ctx.beginPath();
-          ctx.arc(sigX, horizonY + l.y, 9, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
-        });
-
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = 'bold 12px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(`SIGNAL: ${aspect}`, sigX, horizonY - 208);
-        ctx.textAlign = 'left';
+        ctx.fillRect(0, horizonY, width, height - horizonY);
       }
 
-      // 5. Stalls, Ticking Station Clock, Digital Departure Board & Benches
-      const drawStall = (worldAngle, title, accentColor, hasSteam) => {
-        const sx = worldToScreenX(worldAngle);
-        if (sx < -220 || sx > width + 220) return;
-        ctx.fillStyle = '#1e293b';
-        ctx.fillRect(sx - 85, horizonY - 40, 170, 115);
-        ctx.strokeStyle = accentColor;
-        ctx.lineWidth = 3;
-        ctx.strokeRect(sx - 85, horizonY - 40, 170, 115);
-        ctx.fillStyle = accentColor;
-        ctx.fillRect(sx - 92, horizonY - 54, 184, 18);
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(sx - 60, horizonY - 18, 120, 48);
-        ctx.fillStyle = '#090d16';
-        ctx.font = 'bold 12px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(title, sx, horizonY - 41);
-        ctx.textAlign = 'left';
+      // 2. Yellow Trackside Safety Line & Stopped Train Engine on Right Side
+      const trainEdgeX = width * 0.72 - panPx;
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(width * 0.58 - panPx * 0.6, horizonY + 12);
+      ctx.lineTo(trainEdgeX - 24, height);
+      ctx.stroke();
 
-        if (hasSteam) {
-          ctx.fillStyle = 'rgba(248, 250, 252, 0.32)';
-          for (let k = 0; k < 3; k += 1) {
-            const r = ((now * 0.025 + k * 15) % 40);
-            ctx.beginPath();
-            ctx.arc(sx + Math.sin(now * 0.004 + k) * 6, horizonY - 60 - r, 4 + r * 0.08, 0, Math.PI * 2);
-            ctx.fill();
-          }
+      // Stopped Train Nose & Coaches on Right
+      ctx.fillStyle = '#0f296b';
+      ctx.beginPath();
+      ctx.roundRect(trainEdgeX, horizonY - 48, 340, 175, 10);
+      ctx.fill();
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(trainEdgeX, horizonY + 46, 340, 12);
+
+      // Windshield & glowing headlights
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(trainEdgeX + 14, horizonY - 30, 54, 34);
+      ctx.save();
+      ctx.shadowColor = '#fef08a';
+      ctx.shadowBlur = 22;
+      ctx.fillStyle = '#fef9c3';
+      ctx.beginPath();
+      ctx.arc(trainEdgeX + 20, horizonY + 74, 8, 0, Math.PI * 2);
+      ctx.arc(trainEdgeX + 58, horizonY + 74, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Open sliding doors indicator
+      ctx.fillStyle = doorsOpen ? '#38bdf8' : '#0284c7';
+      ctx.fillRect(trainEdgeX + 100, horizonY - 12, 36, 98);
+      ctx.fillRect(trainEdgeX + 185, horizonY - 12, 36, 98);
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 11px monospace';
+      ctx.fillText(`ALASKA 390 @ ${(trainPosM / 1000).toFixed(2)}km`, trainEdgeX + 12, horizonY - 58);
+
+      // 3. Departure Signal Light on Platform Pillar
+      const sigX = width * 0.56 - panPx * 0.7;
+      ctx.fillStyle = '#090d16';
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(sigX - 16, horizonY - 140, 32, 74, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      const isRed = aspect === ASPECTS.RED;
+      const isYel = aspect === ASPECTS.YELLOW || aspect === ASPECTS.DOUBLE_YELLOW;
+      const isGrn = aspect === ASPECTS.GREEN;
+      [
+        { y: -122, lit: isRed, color: '#ef4444' },
+        { y: -102, lit: isYel, color: '#facc15' },
+        { y: -82, lit: isGrn, color: '#22c55e' },
+      ].forEach((l) => {
+        ctx.save();
+        ctx.fillStyle = l.lit ? l.color : '#1e293b';
+        if (l.lit) {
+          ctx.shadowColor = l.color;
+          ctx.shadowBlur = 20;
         }
-      };
-
-      drawStall(-Math.PI * 0.48, 'ALASKA COFFEE & SNACKS', '#f59e0b', true);
-      drawStall(-Math.PI * 0.85, 'TICKETS & DISPATCH', '#38bdf8', false);
-
-      // Ticking Station Clock & Digital Departure Board at -PI * 0.66
-      const boardX = worldToScreenX(-Math.PI * 0.66);
-      if (boardX > -200 && boardX < width + 200) {
-        ctx.fillStyle = '#090d16';
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2;
-        ctx.fillRect(boardX - 90, horizonY - 135, 180, 44);
-        ctx.strokeRect(boardX - 90, horizonY - 135, 180, 44);
-        ctx.fillStyle = '#4ade80';
-        ctx.font = 'bold 11px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(`${stationName.toUpperCase()}`, boardX, horizonY - 117);
-        ctx.fillStyle = '#facc15';
-        ctx.fillText(doorsOpen ? 'BOARDING NOW' : 'READY TO DEPART', boardX, horizonY - 100);
-        ctx.textAlign = 'left';
-
-        // Analog Clock with ticking second hand
-        ctx.fillStyle = '#f8fafc';
         ctx.beginPath();
-        ctx.arc(boardX, horizonY - 165, 18, 0, Math.PI * 2);
+        ctx.arc(sigX, horizonY + l.y, 7.5, 0, Math.PI * 2);
         ctx.fill();
-        const secAngle = ((now / 1000) * Math.PI * 2) / 60;
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(boardX, horizonY - 165);
-        ctx.lineTo(boardX + Math.sin(secAngle) * 14, horizonY - 165 - Math.cos(secAngle) * 14);
-        ctx.stroke();
-      }
-
-      // Wooden Platform Benches
-      [-Math.PI * 0.3, -Math.PI * 0.66, Math.PI * 0.95].forEach((bAngle) => {
-        const bx = worldToScreenX(bAngle);
-        if (bx < -120 || bx > width + 120) return;
-        ctx.fillStyle = '#78350f';
-        ctx.fillRect(bx - 42, horizonY + 34, 84, 14);
-        ctx.fillRect(bx - 42, horizonY + 20, 84, 10);
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(bx - 36, horizonY + 48, 6, 14);
-        ctx.fillRect(bx + 30, horizonY + 48, 6, 14);
+        ctx.restore();
       });
 
-      // 6. Randomly Walking Animated Passengers with Suitcases
+      // 4. Randomly Walking Animated Passengers on Grey Platform Floor
       npcs.forEach((npc) => {
-        npc.angle = (npc.angle + npc.velAngle * dt + Math.PI * 2) % (Math.PI * 2);
-        if (Math.random() < 0.008) npc.velAngle = (Math.random() - 0.5) * 0.12;
+        npc.xFrac += npc.velX * dt;
+        if (npc.xFrac < 0.08 || npc.xFrac > 0.65) npc.velX *= -1;
+        if (Math.random() < 0.01) npc.velX = (Math.random() - 0.5) * 0.05;
 
-        const px = worldToScreenX(npc.angle);
-        if (px < -60 || px > width + 60) return;
-
-        const py = horizonY + 42 + npc.dist * (height - horizonY - 95);
-        const scale = 0.65 + npc.dist * 0.75;
-        const stride = Math.abs(npc.velAngle) > 0.01 ? Math.sin(now * 0.01 + npc.phase) * 7 : 0;
+        const px = npc.xFrac * width - panPx * 0.9;
+        const py = horizonY + 45 + npc.dist * (height - horizonY - 95);
+        const scale = 0.65 + npc.dist * 0.7;
+        const stride = Math.sin(now * 0.01 + npc.phase) * 7;
 
         ctx.save();
         ctx.translate(px, py);
@@ -379,7 +234,7 @@ export default function StationPlatformView({ telemetry, lookAngleRad, onAngleCh
     };
   }, [onAngleChange]);
 
-  const deg = Math.round((((lookAngleRad * 180) / Math.PI) % 360 + 360) % 360);
+  const deg = Math.round((clamp180(lookAngleRad) * 180) / Math.PI);
 
   return (
     <div
@@ -419,7 +274,7 @@ export default function StationPlatformView({ telemetry, lookAngleRad, onAngleCh
             fontWeight: 700,
           }}
         >
-          360° PLATFORM VIEW ({deg}°) • DRAG OR ← / → TO LOOK • ↑ TO BOARD & DEPART
+          180° PLATFORM VIEW ({deg >= 0 ? `+${deg}°` : `${deg}°`}) • DRAG OR ← / → • ↑ TO BOARD & DEPART
         </div>
       </div>
     </div>
