@@ -22,18 +22,19 @@ function createPhysicsWorker() {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 1100,
-    minHeight: 720,
-    backgroundColor: '#090d16',
-    title: 'SignalLock — Rail Signaling & Physics Simulator',
+    width: 1280,
+    height: 760,
+    minWidth: 800,
+    minHeight: 540,
+    backgroundColor: '#070b14',
+    title: 'SignalLock — Top-Down Train Simulator',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
+  mainWindow.maximize();
 
   const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
   if (process.env.NODE_ENV === 'development' || process.env.VITE_DEV_SERVER_URL) {
