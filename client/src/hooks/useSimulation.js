@@ -19,7 +19,7 @@ function createInitialAITrains() {
   return [
     {
       id: 'AI-ALASKA-EXP',
-      lane: 1, // Right track (coming DOWN from opposite end)
+      lane: 2, // Rightmost track (Track 3, coming DOWN from opposite end)
       positionM: 4300,
       speedMs: 22,
       lengthM: 150,
@@ -110,12 +110,17 @@ export function useSimulation() {
     lastSignalBlockIndex: 0,
     redSignalAlert: null,
     overspeedAlert: null,
+    overspeedTimerS: 15,
     spadClearTimerS: 0,
     crossingIncident: null,
-    crossingTriggered: false,
+    crossingTriggered: Math.random() > 0.55, // Randomize whether crossing obstacle occurs this run
     priorityOvertake: null,
-    overtakeTriggered: false,
-    sidingLane: 0, // 0 = mainline, -1 = left passing siding
+    overtakeTriggered: Math.random() > 0.65, // Randomize whether priority overtake occurs this run
+    sidingLane: 0,
+    sidingWindow: null,
+    score: 0,
+    rewardedCrossings: [],
+    lastReward: null,
     input: { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false, pantographUp: false },
     weather: WEATHER_CONDITIONS.DRY,
     incidents: [],
@@ -178,28 +183,23 @@ export function useSimulation() {
               (s) => sim.train.positionM >= s.startM && sim.train.positionM <= s.endM
             );
             const segLimitMs = curSeg?.speedLimitMs ?? 38.89;
-            const preCurve = generateBrakingCurve({
-              currentPosM: sim.train.positionM,
-              currentSpeedMs: sim.train.speedMs,
-              targetStopM: preNextSig ? preNextSig.positionM : VERTICAL_SLICE_CORRIDOR.totalLengthM,
-              targetSpeedMs: preNextSig && preNextSig.aspect !== ASPECTS.RED ? preNextSig.speedLimitMs : 0,
-              trainSpec: effectiveSpec,
-              trackSegments: VERTICAL_SLICE_CORRIDOR.segments,
-              weather: sim.weather,
-            });
+            const isOverLimit = sim.train.speedMs > segLimitMs + 1.5;
 
-            if (sim.train.speedMs > segLimitMs + 2.5 || preCurve.advisoryStatus === 'ATP_INTERVENTION') {
+            if (isOverLimit) {
+              sim.overspeedTimerS = Math.max(0, sim.overspeedTimerS - DT);
               sim.overspeedAlert = {
                 speedKmh: Math.round(sim.train.speedMs * 3.6),
                 limitKmh: Math.round(segLimitMs * 3.6),
-                stoppingDistM: Math.round(preCurve.stoppingDistServiceM),
+                countdownS: Math.ceil(sim.overspeedTimerS),
+                autoBraking: sim.overspeedTimerS <= 0,
               };
-            } else if (sim.overspeedAlert && sim.train.speedMs <= segLimitMs - 1.0) {
+            } else {
+              sim.overspeedTimerS = 15;
               sim.overspeedAlert = null;
             }
 
             const effectiveInput =
-              sim.doorsOpen || heldAtRed || sim.redSignalAlert || sim.overspeedAlert
+              sim.doorsOpen || heldAtRed || sim.redSignalAlert || (sim.overspeedAlert && sim.overspeedAlert.autoBraking)
                 ? {
                     ...sim.input,
                     throttleNotch: 0,
@@ -226,12 +226,15 @@ export function useSimulation() {
               }
             }
 
-            // Trigger High-Priority Express Overtake around 880m
-            if (!sim.overtakeTriggered && sim.train.positionM >= 880) {
+            // Dynamic High-Priority Express Overtake (places a clean passing siding ahead of train)
+            if (!sim.overtakeTriggered && sim.train.positionM >= 750 && sim.train.positionM <= 950) {
               sim.overtakeTriggered = true;
+              const sidStart = Math.round(sim.train.positionM + 40);
+              const sidEnd = sidStart + 360;
+              sim.sidingWindow = { startM: sidStart, endM: sidEnd };
               sim.priorityOvertake = {
                 active: true,
-                stage: 'PROMPT', // PROMPT -> COUNTDOWN -> DONE
+                stage: 'PROMPT',
                 countdownS: 10,
                 expressPosM: sim.train.positionM - 380,
               };
@@ -243,19 +246,23 @@ export function useSimulation() {
                 ov.stage = 'COUNTDOWN';
               } else if (ov.stage === 'COUNTDOWN') {
                 ov.countdownS = Math.max(0, ov.countdownS - DT);
-                ov.expressPosM += 44 * DT; // 158 km/h express roaring past on mainline
+                ov.expressPosM += 44 * DT;
                 if (ov.countdownS <= 0 && ov.expressPosM > sim.train.positionM + 140) {
                   ov.active = false;
                   ov.stage = 'DONE';
+                  const mergeStart = sim.train.positionM;
                   sim.transitions = [
                     ...sim.transitions.slice(-6),
                     {
-                      startM: sim.train.positionM,
-                      endM: sim.train.positionM + 60,
+                      startM: mergeStart,
+                      endM: mergeStart + 65,
                       fromLane: -0.85,
                       toLane: 0,
                     },
                   ];
+                  if (sim.sidingWindow) {
+                    sim.sidingWindow = { ...sim.sidingWindow, endM: Math.max(sim.sidingWindow.endM, mergeStart + 65) };
+                  }
                   sim.sidingLane = 0;
                 }
               }
@@ -322,18 +329,18 @@ export function useSimulation() {
               }
             }
 
-            // Check missed required station stop or wrong platform lane collision
+            // Check missed required station stop or physical collision with parked train at end of wrong platform
             for (let i = 0; i < VERTICAL_SLICE_CORRIDOR.stations.length; i += 1) {
               const stn = VERTICAL_SLICE_CORRIDOR.stations[i];
               if (
                 stn.requiredStop &&
-                sim.train.positionM >= stn.startM + 25 &&
-                sim.train.positionM <= stn.endM &&
+                sim.train.positionM >= stn.endM + 20 &&
+                sim.train.positionM <= stn.endM + 115 &&
                 sim.platformChoice !== stn.assignedPlatform
               ) {
                 sim.derailed = true;
                 sim.collisionInfo = {
-                  withId: `WRONG PLATFORM P${sim.platformChoice} (NEED P${stn.assignedPlatform})`,
+                  withId: `PARKED TRAIN ON P${sim.platformChoice} (NEED P${stn.assignedPlatform})`,
                   impactKmh: Math.round(sim.train.speedMs * 3.6),
                 };
                 sim.train = { ...sim.train, speedMs: 0, accelerationMs2: 0 };
@@ -467,6 +474,14 @@ export function useSimulation() {
             crossingIncident: sim.crossingIncident,
             priorityOvertake: sim.priorityOvertake,
             sidingLane: sim.sidingLane,
+            sidingWindow: sim.sidingWindow,
+            currentSpeedLimitKmh: Math.round(
+              (VERTICAL_SLICE_CORRIDOR.segments.find(
+                (s) => sim.train.positionM >= s.startM && sim.train.positionM <= s.endM
+              )?.speedLimitMs ?? 38.89) * 3.6
+            ),
+            score: sim.score,
+            lastReward: sim.lastReward,
             forces: latestResult?.forces || { fThrottle: 0, mu: 0.35 },
             track: latestResult?.track || { gradePct: 0 },
             signals,
@@ -498,12 +513,12 @@ export function useSimulation() {
     });
   }, []);
 
-  const armLaneSwitch = useCallback((lane) => {
+  const armLaneSwitch = useCallback((deltaOrLane) => {
     if (hasElectronIPC()) {
-      window.signallockIPC.setLane(lane);
+      window.signallockIPC.setLane(deltaOrLane);
     } else {
       const sim = localRef.current;
-      if (sim.priorityOvertake?.active && sim.priorityOvertake.stage === 'PROMPT' && lane === 0) {
+      if (sim.priorityOvertake?.active && sim.priorityOvertake.stage === 'PROMPT' && deltaOrLane <= 0) {
         if (sim.sidingLane !== -1) {
           sim.transitions = [
             ...sim.transitions.slice(-6),
@@ -516,17 +531,44 @@ export function useSimulation() {
           ];
           sim.sidingLane = -1;
         }
-      } else if (lane === 1) {
-        // Prevent accidental head-on merge into Right Track while opposing express is nearby
-        const opposingNearby = sim.aiTrains.some(
-          (ai) => ai.lane === 1 && Math.abs(ai.positionM - sim.train.positionM) < 1600
-        );
-        if (!opposingNearby) {
-          sim.armedLane = lane === sim.playerLane ? null : lane;
-        }
-      } else {
-        sim.armedLane = lane === sim.playerLane ? null : lane;
+        return;
       }
+      // 3-track switching (Track 0 = Left, Track 1 = Center, Track 2 = Right opposing)
+      const target = Math.max(0, Math.min(2, deltaOrLane));
+      if (target === 2) {
+        const opposingNearby = sim.aiTrains.some(
+          (ai) => ai.lane === 2 && Math.abs(ai.positionM - sim.train.positionM) < 1600
+        );
+        if (opposingNearby) return;
+      }
+      if (target !== sim.playerLane) {
+        sim.transitions = [
+          ...sim.transitions.slice(-6),
+          {
+            startM: sim.train.positionM,
+            endM: sim.train.positionM + 65,
+            fromLane: sim.playerLane,
+            toLane: target,
+          },
+        ];
+        sim.playerLane = target;
+      }
+    }
+  }, []);
+
+  const awardHornBeforeCrossing = useCallback(() => {
+    if (hasElectronIPC()) {
+      window.signallockIPC.awardHorn();
+      return;
+    }
+    const crossings = [650, 1750, 2950, 4100];
+    const sim = localRef.current;
+    const pos = sim.train.positionM;
+    const nearXing = crossings.find((cx) => cx - pos > 0 && cx - pos <= 350 && !sim.rewardedCrossings.includes(cx));
+    if (nearXing) {
+      sim.rewardedCrossings = [...sim.rewardedCrossings, nearXing];
+      sim.score += 150;
+      sim.lastReward = { text: '+150 HORN BEFORE CROSSING!', id: Date.now() };
     }
   }, []);
 
@@ -551,7 +593,13 @@ export function useSimulation() {
         sim.driverOnPlatform = true;
         if (!sim.completedStations.includes(stn.id)) {
           sim.completedStations = [...sim.completedStations, stn.id];
-          sim.stationTimeRemainingS = 110; // Time budget for next station
+          const bonus = sim.stationTimeRemainingS > 20 ? 100 : 0;
+          sim.score += 300 + bonus;
+          sim.lastReward = {
+            text: `+${300 + bonus} STATION STOP${bonus ? ' + EARLY BONUS!' : '!'}`,
+            id: Date.now(),
+          };
+          sim.stationTimeRemainingS = 90;
         }
       }
     }
@@ -637,12 +685,17 @@ export function useSimulation() {
       localRef.current.lastSignalBlockIndex = 0;
       localRef.current.redSignalAlert = null;
       localRef.current.overspeedAlert = null;
+      localRef.current.overspeedTimerS = 15;
       localRef.current.spadClearTimerS = 0;
       localRef.current.crossingIncident = null;
-      localRef.current.crossingTriggered = false;
+      localRef.current.crossingTriggered = Math.random() > 0.55;
       localRef.current.priorityOvertake = null;
-      localRef.current.overtakeTriggered = false;
+      localRef.current.overtakeTriggered = Math.random() > 0.65;
       localRef.current.sidingLane = 0;
+      localRef.current.sidingWindow = null;
+      localRef.current.score = 0;
+      localRef.current.rewardedCrossings = [];
+      localRef.current.lastReward = null;
       localRef.current.input = cleanInput;
       localRef.current.incidents = [];
       localRef.current.spadEvents = [];
@@ -658,6 +711,7 @@ export function useSimulation() {
     isElectron: hasElectronIPC(),
     updateInput,
     armLaneSwitch,
+    awardHornBeforeCrossing,
     setPlatformChoice,
     openStationDoors,
     exitPlatformAndDepart,

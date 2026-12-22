@@ -11,13 +11,16 @@ export default function App() {
     telemetry,
     input,
     weather,
+    paused,
     updateInput,
     armLaneSwitch,
+    awardHornBeforeCrossing,
     setPlatformChoice,
     openStationDoors,
     exitPlatformAndDepart,
     acknowledgeRedSignal,
     setWeather,
+    togglePause,
     reset,
   } = useSimulation();
 
@@ -83,6 +86,11 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e) => {
       const k = e.key.toLowerCase();
+      if (e.key === 'Escape' && !e.repeat) {
+        e.preventDefault();
+        togglePause();
+        return;
+      }
       if (k === 'r') {
         reset();
         return;
@@ -155,11 +163,13 @@ export default function App() {
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         soundEngine.playNotchClick(480);
-        armLaneSwitch(0);
+        const curLane = telemetry?.playerLane ?? 0;
+        armLaneSwitch(Math.max(0, curLane - 1));
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         soundEngine.playNotchClick(480);
-        armLaneSwitch(1);
+        const curLane = telemetry?.playerLane ?? 0;
+        armLaneSwitch(Math.min(2, curLane + 1));
       } else if (e.key === ' ') {
         e.preventDefault();
         const nextE = !input.emergencyBrake;
@@ -171,9 +181,11 @@ export default function App() {
       } else if (k === 'h' && !e.repeat) {
         setHornActive(true);
         soundEngine.startHorn();
+        awardHornBeforeCrossing();
       } else if (k === 'g' && !e.repeat) {
         setHornActive(true);
         soundEngine.startSecondHorn();
+        awardHornBeforeCrossing();
       }
     };
 
@@ -196,7 +208,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [input, telemetry?.driverOnPlatform, updateInput, armLaneSwitch, setPlatformChoice, openStationDoors, exitPlatformAndDepart, reset]);
+  }, [input, telemetry?.driverOnPlatform, telemetry?.playerLane, updateInput, armLaneSwitch, awardHornBeforeCrossing, setPlatformChoice, openStationDoors, exitPlatformAndDepart, togglePause, reset]);
 
   const speedKmh = (telemetry?.train?.speedMs || 0) * 3.6;
   const maxEffort = input.pantographUp
@@ -213,7 +225,9 @@ export default function App() {
   const playerLane = telemetry?.playerLane ?? 0;
   const platformChoice = telemetry?.platformChoice ?? 1;
   const armedLane = telemetry?.armedLane;
-  const laneLabel = playerLane === 0 ? 'LEFT (UP)' : 'RIGHT (DOWN)';
+  const laneLabel = playerLane === 0 ? 'TRACK 1 (LEFT)' : playerLane === 1 ? 'TRACK 2 (CENTER)' : 'TRACK 3 (RIGHT)';
+  const score = telemetry?.score ?? 0;
+  const lastReward = telemetry?.lastReward;
   const opposingDistM = telemetry?.nearestOpposingM;
   const stationStop = telemetry?.stationStop;
   const nextStation = telemetry?.nextStation;
@@ -249,9 +263,12 @@ export default function App() {
         />
       )}
 
-      {/* Top-Left: Track, Electric/Diesel Mode, View Toggle, Weather & Restart */}
+      {/* Top-Left: Track, Score, Electric/Diesel Mode, View Toggle, Weather & Restart */}
       <div className="hud-top-left">
         <span className="hud-title">SignalLock</span>
+        <span className="hud-pill active" style={{ borderColor: '#22c55e', color: '#86efac' }}>
+          SCORE: {score}
+        </span>
         <span className="hud-pill">{laneLabel}</span>
         <button
           type="button"
@@ -290,8 +307,21 @@ export default function App() {
       {/* Top-Right: Platform Code, Signal, Timer */}
       <div className="hud-top-right">
         {nextStation && nextStation.approaching && (
-          <div className="platform-code-box">
-            PLATFORM CODE: P{nextStation.assignedPlatform} • SELECTED: P{platformChoice} (KEYS 1-4)
+          <div className="platform-code-box" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <span>ASSIGNED: P{nextStation.assignedPlatform}</span>
+            {[1, 2, 3, 4].map((p) => (
+              <button
+                key={p}
+                type="button"
+                className={`hud-pill ${platformChoice === p ? 'active' : ''}`}
+                onClick={() => {
+                  soundEngine.playNotchClick(520);
+                  setPlatformChoice(p);
+                }}
+              >
+                P{p}
+              </button>
+            ))}
           </div>
         )}
         <span className={`aspect-badge aspect-${aspect}`}>
@@ -382,12 +412,72 @@ export default function App() {
         </div>
       )}
 
-      {/* Backend ATP Overspeed Intervention Alert */}
-      {!derailed && !missionFailed && !redSignalAlert && overspeedAlert && (
-        <div className="spad-overlay" style={{ top: '120px', background: 'rgba(220, 38, 38, 0.9)' }}>
-          <span>
-            ⚠ ATP OVERSPEED ({overspeedAlert.speedKmh} &gt; {overspeedAlert.limitKmh} KM/H) — AUTO-BRAKING (STOP DIST: {overspeedAlert.stoppingDistM}m)
+      {/* Reward Toast */}
+      {lastReward && Date.now() - lastReward.id < 3200 && (
+        <div
+          className="overtake-banner"
+          style={{ top: '170px', borderColor: '#22c55e', background: 'rgba(6, 78, 59, 0.92)' }}
+        >
+          <span style={{ color: '#86efac', fontWeight: 800 }}>★ {lastReward.text}</span>
+        </div>
+      )}
+
+      {/* 1 km Advance Station Stop Warning */}
+      {!paused && !derailed && !missionFailed && nextStation && nextStation.distanceM <= 1000 && nextStation.distanceM > 80 && (
+        <div
+          className="overtake-banner"
+          style={{ top: '66px', borderColor: '#facc15', background: 'rgba(15, 23, 42, 0.9)' }}
+        >
+          <span style={{ color: '#fde047', fontWeight: 700 }}>
+            APPROACHING {nextStation.name.toUpperCase()} ({nextStation.distanceM}m) — STOP IN YELLOW BOX (PRESS {nextStation.assignedPlatform})
           </span>
+        </div>
+      )}
+
+      {/* Backend 15s Slow-Down Overspeed Alert */}
+      {!paused && !derailed && !missionFailed && !redSignalAlert && overspeedAlert && (
+        <div className="spad-overlay" style={{ top: '120px', background: 'rgba(220, 38, 38, 0.92)' }}>
+          <span>
+            {overspeedAlert.autoBraking
+              ? `⚠ ATP AUTO-BRAKING (${overspeedAlert.speedKmh} > ${overspeedAlert.limitKmh} KM/H)`
+              : `⚠ OVERSPEED (${overspeedAlert.speedKmh} > ${overspeedAlert.limitKmh} KM/H) — SLOW DOWN IN ${overspeedAlert.countdownS}s!`}
+          </span>
+        </div>
+      )}
+
+      {/* ESC Pause Modal */}
+      {paused && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: 'rgba(5, 9, 20, 0.78)',
+            backdropFilter: 'blur(8px)',
+            zIndex: 50,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '14px',
+            fontFamily: 'monospace',
+          }}
+        >
+          <h2 style={{ fontSize: '2rem', letterSpacing: '0.15em', color: '#f8fafc' }}>GAME PAUSED</h2>
+          <div style={{ display: 'flex', gap: '12px' }}>
+            <button type="button" className="hud-pill active" onClick={togglePause}>
+              RESUME (ESC)
+            </button>
+            <button
+              type="button"
+              className="hud-pill"
+              onClick={() => {
+                togglePause();
+                reset();
+              }}
+            >
+              RESTART (R)
+            </button>
+          </div>
         </div>
       )}
 
@@ -452,8 +542,12 @@ export default function App() {
       {/* Bottom-Right: Speedometer, Progressive Power, Normal Brake & Emergency Brake */}
       <div className="hud-gauges">
         <div className="speed-dial">
-          <div className="speed-number">{Math.round(speedKmh)}</div>
-          <div className="speed-unit">KM/H</div>
+          <div className="speed-number" style={{ color: overspeedAlert ? '#f87171' : '#f8fafc' }}>
+            {Math.round(speedKmh)}
+          </div>
+          <div className="speed-unit">
+            KM/H • LIMIT {telemetry?.currentSpeedLimitKmh ?? 140}
+          </div>
         </div>
 
         <div className="load-bars">

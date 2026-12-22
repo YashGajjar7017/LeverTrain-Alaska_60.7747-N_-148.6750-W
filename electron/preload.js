@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('signallockIPC', {
   openDoors: () => ipcRenderer.send('sim:openDoors'),
   exitPlatform: () => ipcRenderer.send('sim:exitPlatform'),
   ackRed: () => ipcRenderer.send('sim:ackRed'),
+  awardHorn: () => ipcRenderer.send('sim:awardHorn'),
   setWeather: (weather) => ipcRenderer.send('sim:weather', weather),
   triggerIncident: (incident) => ipcRenderer.send('sim:incident', incident),
   setPaused: (paused) => ipcRenderer.send('sim:pause', paused),

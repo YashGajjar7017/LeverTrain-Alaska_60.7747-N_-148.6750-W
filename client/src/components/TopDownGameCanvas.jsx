@@ -154,6 +154,7 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
       const playerLane = tel?.playerLane ?? 0;
       const platformChoice = tel?.platformChoice ?? 1;
       const sidingLane = tel?.sidingLane ?? 0;
+      const sidingWindow = tel?.sidingWindow;
       const priorityOvertake = tel?.priorityOvertake;
       const crossingIncident = tel?.crossingIncident;
       const derailed = Boolean(tel?.derailed);
@@ -164,8 +165,11 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
       const noseScreenY = height * 0.58;
       const worldToY = (m) => noseScreenY - (m - trainPosM) * pxPerM;
       const centerX = width * 0.5;
+      // 3-track mainline: lane 0 = Left (-64), lane 1 = Center (0), lane 2 = Right (+64)
       const laneToX = (laneVal, m) =>
-        centerX + (laneVal * 2 - 1) * TRACK_HALF_GAP_PX + (laneVal < 0.5 ? getPlatformOffsetPx(m, platformChoice) : 0);
+        centerX +
+        (laneVal - 1) * 64 +
+        (laneVal < 0.5 ? getPlatformOffsetPx(m, platformChoice) : 0);
 
       ctx.save();
       ctx.scale(dpr, dpr);
@@ -215,9 +219,9 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         }
       });
 
-      // 3. Double-Track Ballast Bed
+      // 3. 3-Track Ballast Bed (Track 0 = Left, Track 1 = Center, Track 2 = Right Opposing)
       ctx.fillStyle = 'rgba(24, 30, 42, 0.92)';
-      ctx.fillRect(centerX - TRACK_HALF_GAP_PX - 26, 0, TRACK_HALF_GAP_PX * 2 + 52, height);
+      ctx.fillRect(centerX - 64 - 26, 0, 128 + 52, height);
 
       const startSleeper = Math.floor(minM / 1.8) * 1.8;
       const drawTrack = (laneX) => {
@@ -232,24 +236,39 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         ctx.fillRect(laneX + 5.5, 0, 2.5, height);
       };
 
-      drawTrack(centerX - TRACK_HALF_GAP_PX);
-      drawTrack(centerX + TRACK_HALF_GAP_PX);
+      drawTrack(centerX - 64); // Track 0 (Left)
+      drawTrack(centerX);      // Track 1 (Center)
+      drawTrack(centerX + 64); // Track 2 (Right Opposing)
 
-      // Left Passing Siding Loop (860m..1180m) for High-Priority Express Overtake
-      if (maxM >= 840 && minM <= 1200) {
+      // Smoothly curved Left Passing Siding Loop matching train's exact S-curve
+      if (sidingWindow && maxM >= sidingWindow.startM - 40 && minM <= sidingWindow.endM + 40) {
         const sidX = centerX - TRACK_HALF_GAP_PX - 46;
-        const yIn = worldToY(860);
-        const yMid1 = worldToY(910);
-        const yMid2 = worldToY(1120);
-        const yOut = worldToY(1180);
+        const yIn = worldToY(sidingWindow.startM);
+        const yMid1 = worldToY(sidingWindow.startM + 55);
+        const yMid2 = worldToY(sidingWindow.endM - 65);
+        const yOut = worldToY(sidingWindow.endM);
         ctx.strokeStyle = '#94a3b8';
         ctx.lineWidth = 2.5;
         [-7, 7].forEach((ro) => {
           ctx.beginPath();
           ctx.moveTo(centerX - TRACK_HALF_GAP_PX + ro, yIn);
-          ctx.lineTo(sidX + ro, yMid1);
+          ctx.bezierCurveTo(
+            centerX - TRACK_HALF_GAP_PX + ro,
+            (yIn + yMid1) * 0.5,
+            sidX + ro,
+            (yIn + yMid1) * 0.5,
+            sidX + ro,
+            yMid1
+          );
           ctx.lineTo(sidX + ro, yMid2);
-          ctx.lineTo(centerX - TRACK_HALF_GAP_PX + ro, yOut);
+          ctx.bezierCurveTo(
+            sidX + ro,
+            (yMid2 + yOut) * 0.5,
+            centerX - TRACK_HALF_GAP_PX + ro,
+            (yMid2 + yOut) * 0.5,
+            centerX - TRACK_HALF_GAP_PX + ro,
+            yOut
+          );
           ctx.stroke();
         });
         ctx.fillStyle = '#fde047';
@@ -364,27 +383,7 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         ctx.fillText(brg.name.toUpperCase(), centerX + deckW / 2 + 10, (yTop + yBottom) * 0.5);
       });
 
-      // Predefined Crossovers
-      VERTICAL_SLICE_CORRIDOR.crossovers.forEach((xov) => {
-        if (xov.endM < minM || xov.startM > maxM) return;
-        const y1 = worldToY(xov.startM);
-        const y2 = worldToY(xov.endM);
-        const lx = centerX - TRACK_HALF_GAP_PX;
-        const rx = centerX + TRACK_HALF_GAP_PX;
-        ctx.strokeStyle = '#94a3b8';
-        ctx.lineWidth = 2.5;
-        [-8, 8].forEach((ro) => {
-          ctx.beginPath();
-          ctx.moveTo(lx + ro, y1);
-          ctx.lineTo(rx + ro, y2);
-          ctx.moveTo(rx + ro, y1);
-          ctx.lineTo(lx + ro, y2);
-          ctx.stroke();
-        });
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
-        ctx.font = 'bold 10px monospace';
-        ctx.fillText(`${xov.id} SWITCH`, rx + 24, (y1 + y2) * 0.5);
-      });
+      // Clean Straight Track Corridor (X-crossovers & C/S/X boards removed)
 
       // 5. Trackside Infrastructure: Junction Electrical Boxes, 500m Mileposts & Speed Signs
       const boxStep = 350;
@@ -414,19 +413,7 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         ctx.fillText(`${(m / 1000).toFixed(1)}k`, mx + 4, my + 3);
       }
 
-      BW_BOARDS.forEach((b) => {
-        const by = worldToY(b.positionM);
-        if (by < -20 || by > height + 20) return;
-        const bx = centerX - TRACK_HALF_GAP_PX - 38;
-        ctx.fillStyle = '#f8fafc';
-        ctx.fillRect(bx - 11, by - 11, 22, 22);
-        ctx.strokeStyle = '#090d16';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(bx - 11, by - 11, 22, 22);
-        ctx.fillStyle = '#090d16';
-        ctx.font = 'bold 11px monospace';
-        ctx.fillText(b.code, bx - 4, by + 4);
-      });
+      // Trackside 500m Mileposts (no C/S/X boards)
 
       // 6. Level Crossings & Stopped Vehicles
       const flashPhase = Math.floor(now / 350) % 2;

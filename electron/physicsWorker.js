@@ -18,7 +18,7 @@ const replayBuffer = new ReplayRingBuffer(3600);
 
 function createInitialAITrains() {
   return [
-    { id: 'AI-ALASKA-EXP', lane: 1, positionM: 4300, speedMs: 22, lengthM: 150, direction: -1 },
+    { id: 'AI-ALASKA-EXP', lane: 2, positionM: 4300, speedMs: 22, lengthM: 150, direction: -1 },
   ];
 }
 
@@ -92,12 +92,17 @@ let stationTimeRemainingS = 90;
 let lastSignalBlockIndex = 0;
 let redSignalAlert = null;
 let overspeedAlert = null;
+let overspeedTimerS = 15;
 let spadClearTimerS = 0;
 let crossingIncident = null;
-let crossingTriggered = false;
+let crossingTriggered = Math.random() > 0.55;
 let priorityOvertake = null;
-let overtakeTriggered = false;
+let overtakeTriggered = Math.random() > 0.65;
 let sidingLane = 0;
+let sidingWindow = null;
+let score = 0;
+let rewardedCrossings = [];
+let lastReward = null;
 
 let input = {
   throttleNotch: 0,
@@ -157,28 +162,23 @@ function tick() {
           (s) => trainState.positionM >= s.startM && trainState.positionM <= s.endM
         );
         const segLimitMs = curSeg?.speedLimitMs ?? 38.89;
-        const preCurve = generateBrakingCurve({
-          currentPosM: trainState.positionM,
-          currentSpeedMs: trainState.speedMs,
-          targetStopM: preNextSig ? preNextSig.positionM : corridor.totalLengthM,
-          targetSpeedMs: preNextSig && preNextSig.aspect !== ASPECTS.RED ? preNextSig.speedLimitMs : 0,
-          trainSpec: effectiveSpec,
-          trackSegments: corridor.segments,
-          weather,
-        });
+        const isOverLimit = trainState.speedMs > segLimitMs + 1.5;
 
-        if (trainState.speedMs > segLimitMs + 2.5 || preCurve.advisoryStatus === 'ATP_INTERVENTION') {
+        if (isOverLimit) {
+          overspeedTimerS = Math.max(0, overspeedTimerS - DT);
           overspeedAlert = {
             speedKmh: Math.round(trainState.speedMs * 3.6),
             limitKmh: Math.round(segLimitMs * 3.6),
-            stoppingDistM: Math.round(preCurve.stoppingDistServiceM),
+            countdownS: Math.ceil(overspeedTimerS),
+            autoBraking: overspeedTimerS <= 0,
           };
-        } else if (overspeedAlert && trainState.speedMs <= segLimitMs - 1.0) {
+        } else {
+          overspeedTimerS = 15;
           overspeedAlert = null;
         }
 
         const effectiveInput =
-          doorsOpen || heldAtRed || redSignalAlert || overspeedAlert
+          doorsOpen || heldAtRed || redSignalAlert || (overspeedAlert && overspeedAlert.autoBraking)
             ? { ...input, throttleNotch: 0, brakeCommand: 1, emergencyBrake: Boolean(redSignalAlert) }
             : input;
 
@@ -200,8 +200,10 @@ function tick() {
           }
         }
 
-        if (!overtakeTriggered && trainState.positionM >= 880) {
+        if (!overtakeTriggered && trainState.positionM >= 750 && trainState.positionM <= 950) {
           overtakeTriggered = true;
+          const sidStart = Math.round(trainState.positionM + 40);
+          sidingWindow = { startM: sidStart, endM: sidStart + 360 };
           priorityOvertake = {
             active: true,
             stage: 'PROMPT',
@@ -219,10 +221,14 @@ function tick() {
             if (priorityOvertake.countdownS <= 0 && priorityOvertake.expressPosM > trainState.positionM + 140) {
               priorityOvertake.active = false;
               priorityOvertake.stage = 'DONE';
+              const mergeStart = trainState.positionM;
               transitions = [
                 ...transitions.slice(-6),
-                { startM: trainState.positionM, endM: trainState.positionM + 60, fromLane: -0.85, toLane: 0 },
+                { startM: mergeStart, endM: mergeStart + 65, fromLane: -0.85, toLane: 0 },
               ];
+              if (sidingWindow) {
+                sidingWindow = { ...sidingWindow, endM: Math.max(sidingWindow.endM, mergeStart + 65) };
+              }
               sidingLane = 0;
             }
           }
@@ -277,13 +283,13 @@ function tick() {
           const stn = corridor.stations[i];
           if (
             stn.requiredStop &&
-            trainState.positionM >= stn.startM + 25 &&
-            trainState.positionM <= stn.endM &&
+            trainState.positionM >= stn.endM + 20 &&
+            trainState.positionM <= stn.endM + 115 &&
             platformChoice !== stn.assignedPlatform
           ) {
             derailed = true;
             collisionInfo = {
-              withId: `WRONG PLATFORM P${platformChoice} (NEED P${stn.assignedPlatform})`,
+              withId: `PARKED TRAIN ON P${platformChoice} (NEED P${stn.assignedPlatform})`,
               impactKmh: Math.round(trainState.speedMs * 3.6),
             };
             trainState = { ...trainState, speedMs: 0, accelerationMs2: 0 };
@@ -415,6 +421,14 @@ function tick() {
             crossingIncident,
             priorityOvertake,
             sidingLane,
+            sidingWindow,
+            score,
+            lastReward,
+            currentSpeedLimitKmh: Math.round(
+              (corridor.segments.find(
+                (s) => trainState.positionM >= s.startM && trainState.positionM <= s.endM
+              )?.speedLimitMs ?? 38.89) * 3.6
+            ),
             forces: latestResult?.forces || { fThrottle: 0, mu: 0.35 },
             track: latestResult?.track || { gradePct: 0 },
             signals,
@@ -438,8 +452,8 @@ parentPort.on('message', (msg) => {
       input = { ...input, ...msg.payload };
       break;
     case 'lane': {
-      const target = msg.payload === 1 ? 1 : 0;
-      if (priorityOvertake?.active && priorityOvertake.stage === 'PROMPT' && target === 0) {
+      const target = Math.max(0, Math.min(2, Number(msg.payload) || 0));
+      if (priorityOvertake?.active && priorityOvertake.stage === 'PROMPT' && target <= 0) {
         if (sidingLane !== -1) {
           transitions = [
             ...transitions.slice(-6),
@@ -447,13 +461,31 @@ parentPort.on('message', (msg) => {
           ];
           sidingLane = -1;
         }
-      } else if (target === 1) {
+        break;
+      }
+      if (target === 2) {
         const opposingNearby = aiTrains.some(
-          (ai) => ai.lane === 1 && Math.abs(ai.positionM - trainState.positionM) < 1600
+          (ai) => ai.lane === 2 && Math.abs(ai.positionM - trainState.positionM) < 1600
         );
-        if (!opposingNearby) armedLane = target === playerLane ? null : target;
-      } else {
-        armedLane = target === playerLane ? null : target;
+        if (opposingNearby) break;
+      }
+      if (target !== playerLane) {
+        transitions = [
+          ...transitions.slice(-6),
+          { startM: trainState.positionM, endM: trainState.positionM + 65, fromLane: playerLane, toLane: target },
+        ];
+        playerLane = target;
+      }
+      break;
+    }
+    case 'awardHorn': {
+      const crossings = [650, 1750, 2950, 4100];
+      const pos = trainState.positionM;
+      const nearXing = crossings.find((cx) => cx - pos > 0 && cx - pos <= 350 && !rewardedCrossings.includes(cx));
+      if (nearXing) {
+        rewardedCrossings = [...rewardedCrossings, nearXing];
+        score += 150;
+        lastReward = { text: '+150 HORN BEFORE CROSSING!', id: Date.now() };
       }
       break;
     }
@@ -469,7 +501,13 @@ parentPort.on('message', (msg) => {
         driverOnPlatform = true;
         if (!completedStations.includes(stn.id)) {
           completedStations = [...completedStations, stn.id];
-          stationTimeRemainingS = 110;
+          const bonus = stationTimeRemainingS > 20 ? 100 : 0;
+          score += 300 + bonus;
+          lastReward = {
+            text: `+${300 + bonus} STATION STOP${bonus ? ' + EARLY BONUS!' : '!'}`,
+            id: Date.now(),
+          };
+          stationTimeRemainingS = 90;
         }
       }
       break;
@@ -514,12 +552,17 @@ parentPort.on('message', (msg) => {
       lastSignalBlockIndex = 0;
       redSignalAlert = null;
       overspeedAlert = null;
+      overspeedTimerS = 15;
       spadClearTimerS = 0;
       crossingIncident = null;
-      crossingTriggered = false;
+      crossingTriggered = Math.random() > 0.55;
       priorityOvertake = null;
-      overtakeTriggered = false;
+      overtakeTriggered = Math.random() > 0.65;
       sidingLane = 0;
+      sidingWindow = null;
+      score = 0;
+      rewardedCrossings = [];
+      lastReward = null;
       input = { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false };
       spadEvents = [];
       incidents = [];
