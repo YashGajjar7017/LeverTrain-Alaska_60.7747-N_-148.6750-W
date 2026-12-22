@@ -205,35 +205,69 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         ctx.fillRect(0, 0, width, height);
       }
 
-      // Biome overlays & landmarks
-      if (trainPosM >= 1700 && trainPosM < 3400) {
-        // Desert Canyon tint
-        ctx.fillStyle = 'rgba(180, 83, 9, 0.34)';
+      // Smooth Season Transitions (Alpine -> Desert 1550..1850m -> Winter 3250..3550m)
+      const smoothStep = (edge0, edge1, x) => {
+        const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+        return t * t * (3 - 2 * t);
+      };
+      const desertAlpha =
+        smoothStep(1550, 1850, trainPosM) * (1 - smoothStep(3250, 3550, trainPosM));
+      const winterAlpha = smoothStep(3250, 3550, trainPosM);
+
+      if (desertAlpha > 0.01) {
+        ctx.fillStyle = `rgba(180, 83, 9, ${(0.34 * desertAlpha).toFixed(3)})`;
         ctx.fillRect(0, 0, width, height);
-      } else if (trainPosM >= 3400) {
-        // Winter Snow tint
-        ctx.fillStyle = 'rgba(226, 232, 240, 0.38)';
+      }
+      if (winterAlpha > 0.01) {
+        ctx.fillStyle = `rgba(226, 232, 240, ${(0.38 * winterAlpha).toFixed(3)})`;
         ctx.fillRect(0, 0, width, height);
       }
 
-      // Animated Mountain Waterfall landmark at 550m..720m
-      if (trainPosM > 300 && trainPosM < 950) {
-        const wyTop = worldToY(700);
-        const wyBot = worldToY(560);
-        const wfX = centerX - 240;
+      // 4D Layered Alpine Waterfall with rocky cliffs, cascading streams & splash mist (540m..720m)
+      if (trainPosM > 280 && trainPosM < 980) {
+        const wyTop = worldToY(720);
+        const wyBot = worldToY(540);
+        const wfX = centerX - 245;
+        // Rocky cliff & shadow depth
+        ctx.fillStyle = '#1e293b';
+        ctx.beginPath();
+        ctx.roundRect(wfX - 58, wyTop - 10, 116, wyBot - wyTop + 30, 14);
+        ctx.fill();
         ctx.fillStyle = '#334155';
-        ctx.fillRect(wfX - 45, wyTop, 90, wyBot - wyTop);
-        ctx.fillStyle = '#0284c7';
-        ctx.fillRect(wfX - 18, wyTop, 36, wyBot - wyTop);
-        // Animated white foam streaks
-        const wfOff = (now * 0.14) % 28;
-        ctx.fillStyle = 'rgba(224, 242, 254, 0.7)';
-        for (let fy = wyTop + wfOff; fy < wyBot; fy += 28) {
-          ctx.fillRect(wfX - 12, fy, 24, 8);
+        ctx.fillRect(wfX - 44, wyTop, 88, wyBot - wyTop);
+
+        // Multi-tier cascading water gradient
+        const wfGrad = ctx.createLinearGradient(wfX - 24, wyTop, wfX + 24, wyBot);
+        wfGrad.addColorStop(0, '#38bdf8');
+        wfGrad.addColorStop(0.5, '#0284c7');
+        wfGrad.addColorStop(1, '#0ea5e9');
+        ctx.fillStyle = wfGrad;
+        ctx.fillRect(wfX - 24, wyTop + 6, 48, wyBot - wyTop);
+
+        // Fast cascading foam ribbons
+        const wfOff = (now * 0.16) % 24;
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.78)';
+        for (let fy = wyTop + wfOff; fy < wyBot; fy += 24) {
+          ctx.fillRect(wfX - 18, fy, 12, 9);
+          ctx.fillRect(wfX + 2, fy + 8, 14, 7);
         }
-        ctx.fillStyle = '#7dd3fc';
+
+        // Splash pool & animated mist at base
+        ctx.fillStyle = '#0369a1';
+        ctx.beginPath();
+        ctx.ellipse(wfX, wyBot + 18, 52, 24, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(240, 249, 255, 0.55)';
+        for (let m = 0; m < 6; m += 1) {
+          const mx = wfX - 28 + Math.sin(now * 0.004 + m) * 26 + m * 8;
+          const my = wyBot + 12 + Math.cos(now * 0.006 + m) * 8;
+          ctx.beginPath();
+          ctx.arc(mx, my, 7 + (m % 3) * 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#bae6fd';
         ctx.font = 'bold 10px monospace';
-        ctx.fillText('ALPINE WATERFALL', wfX - 46, wyTop - 6);
+        ctx.fillText('ALPINE WATERFALL', wfX - 48, wyTop - 16);
       }
 
       const minM = trainPosM - (height - noseScreenY) / pxPerM - 25;
@@ -307,13 +341,14 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
       drawTrack(1); // Track 2 (Center +50% Express)
       drawTrack(2); // Track 3 (Right Opposing)
 
-      // Smoothly curved Left Passing Siding Loop matching train's exact S-curve
-      if (sidingWindow && maxM >= sidingWindow.startM - 40 && minM <= sidingWindow.endM + 40) {
+      // Smoothly curved Left Passing Siding Loop (always extends past train if still in siding)
+      if (sidingWindow && maxM >= sidingWindow.startM - 40 && minM <= Math.max(sidingWindow.endM, trainPosM + 120) + 40) {
+        const effectiveEnd = sidingLane === -1 ? Math.max(sidingWindow.endM, trainPosM + 180) : sidingWindow.endM;
         const sidX = centerX - TRACK_HALF_GAP_PX - 46;
         const yIn = worldToY(sidingWindow.startM);
         const yMid1 = worldToY(sidingWindow.startM + 55);
-        const yMid2 = worldToY(sidingWindow.endM - 65);
-        const yOut = worldToY(sidingWindow.endM);
+        const yMid2 = worldToY(effectiveEnd - 65);
+        const yOut = worldToY(effectiveEnd);
         ctx.strokeStyle = '#94a3b8';
         ctx.lineWidth = 2.5;
         [-7, 7].forEach((ro) => {
@@ -384,21 +419,29 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         });
       }
 
-      // Smooth Bezier Turnout Rails for all active/recent track changes
-      transitions.forEach((tr) => {
-        if (tr.endM < minM || tr.startM > maxM) return;
-        const x1 = laneToX(tr.fromLane, tr.startM);
-        const x2 = laneToX(tr.toLane, tr.endM);
-        const y1 = worldToY(tr.startM);
-        const y2 = worldToY(tr.endM);
+      // Predefined Physical Switches (SW-1..SW-5) between Track 1 (Left) and Track 2 (Center)
+      VERTICAL_SLICE_CORRIDOR.crossovers.forEach((sw) => {
+        if (sw.endM < minM || sw.startM > maxM) return;
+        const y1 = worldToY(sw.startM);
+        const y2 = worldToY(sw.endM);
+        const xLeft1 = centerX + curveOffsetAt(sw.startM) - 64;
+        const xCenter2 = centerX + curveOffsetAt(sw.endM);
+        const xCenter1 = centerX + curveOffsetAt(sw.startM);
+        const xLeft2 = centerX + curveOffsetAt(sw.endM) - 64;
+
         ctx.strokeStyle = '#94a3b8';
         ctx.lineWidth = 2.5;
-        [-7, 7].forEach((ro) => {
+        [-7.5, 7.5].forEach((ro) => {
           ctx.beginPath();
-          ctx.moveTo(x1 + ro, y1);
-          ctx.bezierCurveTo(x1 + ro, (y1 + y2) * 0.5, x2 + ro, (y1 + y2) * 0.5, x2 + ro, y2);
+          ctx.moveTo(xLeft1 + ro, y1);
+          ctx.bezierCurveTo(xLeft1 + ro, (y1 + y2) * 0.5, xCenter2 + ro, (y1 + y2) * 0.5, xCenter2 + ro, y2);
+          ctx.moveTo(xCenter1 + ro, y1);
+          ctx.bezierCurveTo(xCenter1 + ro, (y1 + y2) * 0.5, xLeft2 + ro, (y1 + y2) * 0.5, xLeft2 + ro, y2);
           ctx.stroke();
         });
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText(sw.id, xCenter2 + 16, (y1 + y2) * 0.5);
       });
 
       // 4. 4-Track Station Split Lanes (P1..P4) with real ballast, sleepers & smooth curved turnouts

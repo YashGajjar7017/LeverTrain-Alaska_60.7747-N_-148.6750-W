@@ -22,14 +22,16 @@ function createInitialAITrains() {
   ];
 }
 
-function checkCollision(trainPosM, trainLenM, playerLane, aiTrains) {
-  const pTail = trainPosM - trainLenM;
+function checkCollision(trainPosM, trainLenM, playerLane, sidingLane, aiTrains) {
+  if (sidingLane !== 0) return null;
+  const pTail = trainPosM - trainLenM + 3;
+  const pHead = trainPosM - 2;
   for (let i = 0; i < aiTrains.length; i += 1) {
     const ai = aiTrains[i];
     if (ai.lane !== playerLane) continue;
-    const aiHead = ai.direction === 1 ? ai.positionM : ai.positionM + ai.lengthM;
-    const aiTail = ai.direction === 1 ? ai.positionM - ai.lengthM : ai.positionM;
-    if (trainPosM > aiTail && pTail < aiHead) {
+    const aiHead = (ai.direction === 1 ? ai.positionM : ai.positionM + ai.lengthM) - 2;
+    const aiTail = (ai.direction === 1 ? ai.positionM - ai.lengthM : ai.positionM) + 3;
+    if (pHead > aiTail && pTail < aiHead) {
       return ai;
     }
   }
@@ -107,6 +109,7 @@ let clearanceFlag = null;
 let departureHornsRequired = true;
 let departureHornCount = 0;
 let score = 0;
+let trophies = 0;
 let rewardedCrossings = [];
 let lastReward = null;
 
@@ -116,6 +119,7 @@ let input = {
   emergencyBrake: false,
   sandActive: false,
   pantographUp: false,
+  autoThrottle: false,
 };
 let incidents = [];
 let interlockingRules = [];
@@ -186,10 +190,27 @@ function tick() {
           overspeedAlert = null;
         }
 
+        let loopInput = input;
+        if (input.autoThrottle && !heldAtRed && !doorsOpen && !redSignalAlert) {
+          const targetCruiseMs =
+            preNextSig && preNextSig.aspect === ASPECTS.YELLOW
+              ? 14
+              : preNextSig && preNextSig.aspect === ASPECTS.RED
+              ? 0
+              : segLimitMs * 0.88;
+          if (trainState.speedMs < targetCruiseMs - 1.5) {
+            loopInput = { ...input, throttleNotch: 6, brakeCommand: 0 };
+          } else if (trainState.speedMs > targetCruiseMs + 1.5) {
+            loopInput = { ...input, throttleNotch: 0, brakeCommand: 0.35 };
+          } else {
+            loopInput = { ...input, throttleNotch: 2, brakeCommand: 0 };
+          }
+        }
+
         const effectiveInput =
           doorsOpen || heldAtRed || redSignalAlert || (overspeedAlert && overspeedAlert.autoBraking)
-            ? { ...input, throttleNotch: 0, brakeCommand: 1, emergencyBrake: Boolean(redSignalAlert) }
-            : input;
+            ? { ...loopInput, throttleNotch: 0, brakeCommand: 1, emergencyBrake: Boolean(redSignalAlert) }
+            : loopInput;
 
         latestResult = stepPhysics(
           trainState,
@@ -238,15 +259,16 @@ function tick() {
           }
         }
 
-        if (!overtakeTriggered && trainState.positionM >= 750 && trainState.positionM <= 950) {
+        if (!overtakeTriggered && trainState.positionM >= 1600 && trainState.positionM <= 1850) {
           overtakeTriggered = true;
           const sidStart = Math.round(trainState.positionM + 40);
-          sidingWindow = { startM: sidStart, endM: sidStart + 360 };
+          sidingWindow = { startM: sidStart, endM: sidStart + 340 };
           priorityOvertake = {
             active: true,
             stage: 'PROMPT',
             countdownS: 10,
-            expressPosM: trainState.positionM - 380,
+            expressPosM: trainState.positionM - 150,
+            hornPlayed: false,
           };
         }
 
@@ -255,7 +277,10 @@ function tick() {
             priorityOvertake.stage = 'COUNTDOWN';
           } else if (priorityOvertake.stage === 'COUNTDOWN') {
             priorityOvertake.countdownS = Math.max(0, priorityOvertake.countdownS - DT);
-            priorityOvertake.expressPosM += 44 * DT;
+            priorityOvertake.expressPosM += 42 * DT;
+            if (!priorityOvertake.hornPlayed && priorityOvertake.expressPosM >= trainState.positionM - 70) {
+              priorityOvertake.hornPlayed = true;
+            }
             if (priorityOvertake.countdownS <= 0 && priorityOvertake.expressPosM > trainState.positionM + 140) {
               priorityOvertake.active = false;
               priorityOvertake.stage = 'DONE';
@@ -277,8 +302,22 @@ function tick() {
           crossingTriggered = true;
           crossingIncident = { active: true, crossingId: 'XING-2', positionM: 1750, holdS: 3.0 };
         }
+        if (
+          crossingIncident?.active &&
+          playerLane === 0 &&
+          sidingLane === 0 &&
+          trainState.positionM >= 1742 &&
+          trainState.positionM <= 1768
+        ) {
+          derailed = true;
+          collisionInfo = {
+            withId: `STALLED VEHICLE AT ${crossingIncident.crossingId}`,
+            impactKmh: Math.round(trainState.speedMs * 3.6),
+          };
+          trainState = { ...trainState, speedMs: 0, accelerationMs2: 0 };
+        }
         if (crossingIncident && crossingIncident.active) {
-          if (trainState.positionM >= 1710 && trainState.positionM <= 1760 && trainState.speedMs < 0.5) {
+          if (trainState.positionM >= 1700 && trainState.positionM <= 1742 && trainState.speedMs < 0.5) {
             crossingIncident.holdS -= DT;
             if (crossingIncident.holdS <= 0) crossingIncident.active = false;
           }
@@ -290,13 +329,6 @@ function tick() {
         if (currentBlockIdx > lastSignalBlockIndex) {
           lastSignalBlockIndex = currentBlockIdx;
           stationTimeRemainingS = 90;
-          departureHornsRequired = true;
-          departureHornCount = 0;
-          const fullStn = corridor.stations.find((s) => s.id === stn.id);
-          if (fullStn?.isFinal) {
-            missionComplete = true;
-            driverOnPlatform = false;
-          }
         }
 
         const nextReqStn = getNextRequiredStation(trainState.positionM, completedStations);
@@ -359,7 +391,7 @@ function tick() {
           return { ...ai, positionM: nextPos };
         });
 
-        const hit = checkCollision(trainState.positionM, trainSpec.lengthM, playerLane, aiTrains);
+        const hit = checkCollision(trainState.positionM, trainSpec.lengthM, playerLane, sidingLane, aiTrains);
         if (hit) {
           derailed = true;
           collisionInfo = {
@@ -379,7 +411,7 @@ function tick() {
           laneTrains,
           interlockingRules,
           incidents
-        );
+        ).map((s) => (s.aspect === ASPECTS.RED ? { ...s, aspect: ASPECTS.YELLOW } : s));
 
         const spad = detectSPAD(prevPos, trainState.positionM, signals, trainState.speedMs);
         if (spad) {
@@ -416,7 +448,7 @@ function tick() {
           laneTrains,
           interlockingRules,
           incidents
-        );
+        ).map((s) => (s.aspect === ASPECTS.RED ? { ...s, aspect: ASPECTS.YELLOW } : s));
         const nextSignal = getNextSignalAhead(signals, trainState.positionM);
         const targetStopSignal =
           signals.find((s) => s.positionM > trainState.positionM && s.aspect === ASPECTS.RED) ||
@@ -470,7 +502,9 @@ function tick() {
             sidingLane,
             sidingWindow,
             score,
+            trophies,
             lastReward,
+            autoThrottle: Boolean(input.autoThrottle),
             pendingLaneSwitch,
             clearanceFlag,
             departureHornsRequired,
@@ -520,11 +554,8 @@ parentPort.on('message', (msg) => {
         );
         if (opposingNearby) break;
       }
-      if (target !== playerLane) {
-        pendingLaneSwitch = { targetLane: target, timerS: 4.5 };
-      } else {
-        pendingLaneSwitch = null;
-      }
+      // Steering only: arm target track; actual turn happens at next predefined switch!
+      armedLane = target !== playerLane ? target : null;
       break;
     }
     case 'awardHorn': {
@@ -553,10 +584,11 @@ parentPort.on('message', (msg) => {
         driverOnPlatform = true;
         if (!completedStations.includes(stn.id)) {
           completedStations = [...completedStations, stn.id];
-          const bonus = stationTimeRemainingS > 20 ? 100 : 0;
-          score += 300 + bonus;
+          const trophyBonus = stationTimeRemainingS > 25 ? 200 : 0;
+          if (trophyBonus > 0) trophies += 1;
+          score += 300 + trophyBonus;
           lastReward = {
-            text: `+${300 + bonus} STATION STOP${bonus ? ' + EARLY BONUS!' : '!'}`,
+            text: trophyBonus > 0 ? `+500 EARLY TROPHY 🏆!` : '+300 STATION STOP!',
             id: Date.now(),
           };
           stationTimeRemainingS = 90;
@@ -629,6 +661,7 @@ parentPort.on('message', (msg) => {
       departureHornsRequired = true;
       departureHornCount = 0;
       score = 0;
+      trophies = 0;
       rewardedCrossings = [];
       lastReward = null;
       input = { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false };

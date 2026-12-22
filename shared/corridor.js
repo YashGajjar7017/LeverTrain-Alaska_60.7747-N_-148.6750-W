@@ -96,7 +96,13 @@ const VERTICAL_SLICE_CORRIDOR = Object.freeze({
       isFinal: true,
     },
   ],
-  crossovers: [],
+  crossovers: [
+    { id: 'SW-1', startM: 500, endM: 575, label: 'Switch 1' },
+    { id: 'SW-2', startM: 1550, endM: 1625, label: 'Switch 2' },
+    { id: 'SW-3', startM: 2900, endM: 2975, label: 'Switch 3' },
+    { id: 'SW-4', startM: 4300, endM: 4375, label: 'Switch 4' },
+    { id: 'SW-5', startM: 5700, endM: 5775, label: 'Switch 5' },
+  ],
   bridges: [
     { id: 'BRG-1', name: 'Twentymile River Bridge', startM: 1620, endM: 1780 },
     { id: 'BRG-2', name: 'Glacier Creek Bridge', startM: 4450, endM: 4610 },

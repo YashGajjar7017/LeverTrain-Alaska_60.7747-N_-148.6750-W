@@ -27,6 +27,7 @@ export default function App() {
   } = useSimulation();
 
   const [viewMode, setViewMode] = useState('TOP');
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [headlightOn, setHeadlightOn] = useState(true);
   const [hornActive, setHornActive] = useState(false);
   const [lookAngleRad, setLookAngleRad] = useState(0);
@@ -72,12 +73,13 @@ export default function App() {
   }, [crossingIncident?.active]);
 
   useEffect(() => {
-    const stage = priorityOvertake?.stage;
-    if (stage === 'COUNTDOWN' && prevOvertakeStage.current !== 'COUNTDOWN') {
+    if (priorityOvertake?.hornPlayed && prevOvertakeStage.current !== 'HORN_PLAYED') {
       soundEngine.playPassingExpressBlast();
+      prevOvertakeStage.current = 'HORN_PLAYED';
+    } else if (!priorityOvertake?.active) {
+      prevOvertakeStage.current = null;
     }
-    prevOvertakeStage.current = stage;
-  }, [priorityOvertake?.stage]);
+  }, [priorityOvertake?.hornPlayed, priorityOvertake?.active]);
 
   useEffect(() => {
     if (telemetry?.train && !derailed && !missionFailed) {
@@ -115,6 +117,11 @@ export default function App() {
       if (k === 'p' && !e.repeat) {
         soundEngine.playNotchClick(560);
         updateInput({ pantographUp: !curInput.pantographUp });
+        return;
+      }
+      if (k === 't' && !e.repeat) {
+        soundEngine.playNotchClick(500);
+        updateInput({ autoThrottle: !curInput.autoThrottle });
         return;
       }
       if (k === 'e' && !e.repeat) {
@@ -164,7 +171,7 @@ export default function App() {
           const next = Math.min(8, curInput.throttleNotch + 1);
           if (next !== curInput.throttleNotch) {
             soundEngine.playNotchClick(380 + next * 25);
-            updateInput({ throttleNotch: next, brakeCommand: 0, emergencyBrake: false });
+            updateInput({ throttleNotch: next, brakeCommand: 0, emergencyBrake: false, autoThrottle: false });
           }
         }
       } else if (e.key === 'ArrowDown' || k === 's') {
@@ -172,6 +179,7 @@ export default function App() {
         if (!e.repeat) soundEngine.playBrakeHiss();
         updateInput({
           throttleNotch: 0,
+          autoThrottle: false,
           brakeCommand: Math.min(1, Number((curInput.brakeCommand + 0.2).toFixed(2))),
         });
       } else if (e.key === 'ArrowLeft') {
@@ -241,6 +249,7 @@ export default function App() {
   const armedLane = telemetry?.armedLane;
   const laneLabel = playerLane === 0 ? 'TRACK 1 (LEFT)' : playerLane === 1 ? 'TRACK 2 (CENTER)' : 'TRACK 3 (RIGHT)';
   const score = telemetry?.score ?? 0;
+  const trophies = telemetry?.trophies ?? 0;
   const lastReward = telemetry?.lastReward;
   const opposingDistM = telemetry?.nearestOpposingM;
   const stationStop = telemetry?.stationStop;
@@ -277,56 +286,64 @@ export default function App() {
         />
       )}
 
-      {/* Top-Left: Track, Score, Electric/Diesel Mode, View Toggle, Weather & Restart */}
+      {/* Ultra-Clean Top-Left HUD (extra controls moved to Settings modal) */}
       <div className="hud-top-left">
         <span className="hud-title">SignalLock</span>
         <span className="hud-pill active" style={{ borderColor: '#22c55e', color: '#86efac' }}>
-          SCORE: {score}
+          SCORE: {score} • 🏆 {trophies}
         </span>
         <span className="hud-pill">{laneLabel}</span>
         <button
           type="button"
-          className={`hud-pill ${input.pantographUp ? 'active' : ''}`}
-          onClick={() => updateInput({ pantographUp: !input.pantographUp })}
+          className={`hud-pill ${settingsOpen ? 'active' : ''}`}
+          onClick={() => setSettingsOpen((o) => !o)}
         >
-          {input.pantographUp ? 'ELECTRIC +25% (P)' : 'DIESEL (P)'}
+          ⚙ SETTINGS
         </button>
-        <button
-          type="button"
-          className="hud-pill active"
-          onClick={() => setViewMode((m) => (m === 'TOP' ? 'SIDE' : 'TOP'))}
-        >
-          VIEW: {viewMode} (V)
-        </button>
-        {armedLane !== null && armedLane !== undefined && (
-          <span className="hud-pill active">
-            SWITCH ARMED → {armedLane === 0 ? 'LEFT' : 'RIGHT'}
-          </span>
-        )}
-        {Object.values(WEATHER_CONDITIONS).map((w) => (
-          <button
-            key={w}
-            type="button"
-            className={`hud-pill ${weather === w ? 'active' : ''}`}
-            onClick={() => setWeather(w)}
-          >
-            {w}
-          </button>
-        ))}
-        {['EASY', 'MEDIUM', 'HARD'].map((d) => (
-          <button
-            key={d}
-            type="button"
-            className={`hud-pill ${difficulty === d ? 'active' : ''}`}
-            onClick={() => setDifficulty(d)}
-          >
-            {d}
-          </button>
-        ))}
         <button type="button" className="hud-pill" onClick={reset}>
           RESTART (R)
         </button>
       </div>
+
+      {/* Top-Center: Track Changing Bar ONLY */}
+      {!paused && !derailed && !missionFailed && !missionComplete && !driverOnPlatform && (
+        <div className="hud-track-bar">
+          <button
+            type="button"
+            className={`hud-pill ${
+              armedLane === 0 || (nextStation && nextStation.distanceM < 900)
+                ? 'blink-left'
+                : playerLane === 0
+                ? 'active'
+                : ''
+            }`}
+            onClick={() => armLaneSwitch(0)}
+          >
+            ◄ LEFT {nextStation && nextStation.distanceM < 900 ? '(STN)' : ''}
+          </button>
+          <button
+            type="button"
+            className={`hud-pill ${
+              armedLane === 1 ? 'blink-left' : playerLane === 1 ? 'active' : ''
+            }`}
+            onClick={() => armLaneSwitch(1)}
+          >
+            ▲ CENTER (+50%)
+          </button>
+          <button
+            type="button"
+            className={`hud-pill ${armedLane === 2 ? 'blink-left' : ''}`}
+            onClick={() => armLaneSwitch(2)}
+          >
+            ► RIGHT
+          </button>
+          {armedLane !== null && armedLane !== undefined && (
+            <span style={{ color: '#fde047', fontSize: '0.72rem', fontWeight: 700 }}>
+              → T{armedLane + 1}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Top-Right: Platform Code, Signal, Timer */}
       <div className="hud-top-right">
@@ -402,155 +419,224 @@ export default function App() {
       </div>
 
       {/* Google-Maps-style 3-Sign Priority Express Overtake Prompt */}
-      {!derailed && !missionFailed && priorityOvertake?.active && (
-        <div className="overtake-banner">
-          {priorityOvertake.stage === 'PROMPT' ? (
-            <>
-              <span style={{ color: '#fde047', fontWeight: 700 }}>
-                EXPRESS APPROACHING BEHIND — SHIFT TO SIDING & STOP (0 KM/H):
+      {/* Right-Side Alert Stack */}
+      <div className="hud-alert-stack">
+        {!derailed && !missionFailed && priorityOvertake?.active && (
+          <div className="overtake-banner">
+            {priorityOvertake.stage === 'PROMPT' ? (
+              <>
+                <span style={{ color: '#fde047', fontWeight: 700 }}>
+                  EXPRESS APPROACHING BEHIND — SHIFT TO SIDING &amp; STOP (0 KM/H):
+                </span>
+                <button
+                  type="button"
+                  className="hud-pill blink-left"
+                  onClick={() => armLaneSwitch(0)}
+                >
+                  ◄ LEFT SIDING (←)
+                </button>
+              </>
+            ) : (
+              <span style={{ color: '#38bdf8', fontWeight: 700 }}>
+                EXPRESS PASSING ON MAINLINE — HOLD IN SIDING: {Math.ceil(priorityOvertake.countdownS)}s
               </span>
-              <button
-                type="button"
-                className="hud-pill blink-left"
-                onClick={() => armLaneSwitch(0)}
-              >
-                ◄ LEFT SIDING (←)
-              </button>
-              <span className="hud-pill">▲ MAIN (BLOCKED)</span>
-              <span className="hud-pill">► RIGHT (OPPOSING)</span>
-            </>
-          ) : (
-            <span style={{ color: '#38bdf8', fontWeight: 700 }}>
-              EXPRESS PASSING ON MAINLINE — HOLD IN SIDING: {Math.ceil(priorityOvertake.countdownS)}s
-            </span>
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        )}
 
-      {/* Walkie-Talkie Crossing Gate Failure Alert */}
-      {!derailed && !missionFailed && crossingIncident?.active && (
-        <div className="spad-overlay" style={{ top: '120px', background: 'rgba(217, 119, 6, 0.94)' }}>
-          <span>
-            📻 WALKIE-TALKIE: {crossingIncident.crossingId} GATE MALFUNCTION! OBSTACLE ON TRACK — STOP BEFORE 1750m!
-          </span>
-        </div>
-      )}
-
-      {/* Permanent 3-Arrow Guidance Bar + 4.5s Blinking Lane Change & Express +50% Prompt */}
-      {!paused && !derailed && !missionFailed && !missionComplete && !driverOnPlatform && (
-        <div className="overtake-banner" style={{ top: '64px', borderColor: '#38bdf8' }}>
-          <button
-            type="button"
-            className={`hud-pill ${
-              pendingLaneSwitch?.targetLane === 0 || (nextStation && nextStation.distanceM < 900)
-                ? 'blink-left'
-                : playerLane === 0
-                ? 'active'
-                : ''
-            }`}
-            onClick={() => armLaneSwitch(0)}
-          >
-            ◄ LEFT {nextStation && nextStation.distanceM < 900 ? '(STATION)' : ''}
-          </button>
-          <button
-            type="button"
-            className={`hud-pill ${
-              pendingLaneSwitch?.targetLane === 1
-                ? 'blink-left'
-                : playerLane === 1
-                ? 'active'
-                : ''
-            }`}
-            onClick={() => armLaneSwitch(1)}
-          >
-            ▲ CENTER (+50% EXPRESS)
-          </button>
-          <button
-            type="button"
-            className={`hud-pill ${pendingLaneSwitch?.targetLane === 2 ? 'blink-left' : ''}`}
-            onClick={() => armLaneSwitch(2)}
-          >
-            ► RIGHT (OPPOSING)
-          </button>
-          {pendingLaneSwitch && (
-            <span style={{ color: '#fde047', fontWeight: 700 }}>
-              CHANGING IN {Math.ceil(pendingLaneSwitch.timerS)}s...
+        {!derailed && !missionFailed && crossingIncident?.active && (
+          <div className="spad-overlay" style={{ background: 'rgba(217, 119, 6, 0.94)' }}>
+            <span>
+              📻 WALKIE-TALKIE: {crossingIncident.crossingId} GATE MALFUNCTION! OBSTACLE ON TRACK — STOP BEFORE 1750m!
             </span>
-          )}
-          {departureHornsRequired && (
+          </div>
+        )}
+        {departureHornsRequired && !paused && !derailed && !missionFailed && (
+          <div className="overtake-banner" style={{ borderColor: '#38bdf8' }}>
             <span style={{ color: '#7dd3fc', fontWeight: 700 }}>
               HORN 3x TO DEPART ({Math.min(3, departureHornCount)}/3)
             </span>
-          )}
-        </div>
-      )}
+          </div>
+        )}
 
-      {/* Track Clearance Flag (Green/Red) after Passing Train */}
-      {clearanceFlag && (
+        {/* 1 km Advance Station Stop Warning */}
+        {!paused && !derailed && !missionFailed && nextStation && nextStation.distanceM <= 1000 && nextStation.distanceM > 80 && (
+          <div
+            className="overtake-banner"
+            style={{ borderColor: '#facc15', background: 'rgba(15, 23, 42, 0.92)' }}
+          >
+            <span style={{ color: '#fde047', fontWeight: 700 }}>
+              APPROACHING {nextStation.name.toUpperCase()} ({nextStation.distanceM}m) — STOP IN YELLOW BOX (PRESS {nextStation.assignedPlatform})
+            </span>
+          </div>
+        )}
+
+        {/* Track Clearance Flag (Green/Red) after Passing Train */}
+        {clearanceFlag && (
+          <div
+            className="overtake-banner"
+            style={{
+              borderColor: clearanceFlag.color === 'GREEN' ? '#22c55e' : '#ef4444',
+              background: clearanceFlag.color === 'GREEN' ? 'rgba(6, 78, 59, 0.94)' : 'rgba(127, 29, 29, 0.94)',
+            }}
+          >
+            <span style={{ color: '#fff', fontWeight: 800 }}>
+              {clearanceFlag.color === 'GREEN' ? '🏁 ' : '🚩 '}
+              {clearanceFlag.text}
+            </span>
+          </div>
+        )}
+
+        {/* Reward / Penalty Toast */}
+        {lastReward && Date.now() - lastReward.id < 3200 && (
+          <div
+            className="overtake-banner"
+            style={{
+              borderColor: lastReward.penalty ? '#ef4444' : '#22c55e',
+              background: lastReward.penalty ? 'rgba(127, 29, 29, 0.92)' : 'rgba(6, 78, 59, 0.92)',
+            }}
+          >
+            <span style={{ color: lastReward.penalty ? '#fecaca' : '#86efac', fontWeight: 800 }}>
+              {lastReward.penalty ? '⚠ ' : '★ '}
+              {lastReward.text}
+            </span>
+          </div>
+        )}
+
+        {/* Backend 15s Slow-Down Overspeed Alert */}
+        {!paused && !derailed && !missionFailed && !redSignalAlert && overspeedAlert && (
+          <div className="spad-overlay" style={{ background: 'rgba(220, 38, 38, 0.92)' }}>
+            <span>
+              {overspeedAlert.autoBraking
+                ? `⚠ ATP AUTO-BRAKING (${overspeedAlert.speedKmh} > ${overspeedAlert.limitKmh} KM/H)`
+                : `⚠ OVERSPEED (${overspeedAlert.speedKmh} > ${overspeedAlert.limitKmh} KM/H) — SLOW DOWN IN ${overspeedAlert.countdownS}s!`}
+            </span>
+          </div>
+        )}
+
+        {/* Rail Collision Avoidance System Popup */}
+        {!derailed && !missionFailed && redSignalAlert && (
+          <div className="spad-overlay">
+            <span>
+              ⚠ RAIL COLLISION SYSTEM STOPPED TRAIN AT {redSignalAlert.signalId} (RED SIGNAL) — WAIT OR CONTINUE
+            </span>
+            {(telemetry?.train?.speedMs || 0) < 0.3 && (
+              <button type="button" className="hud-pill active" onClick={acknowledgeRedSignal}>
+                CONTINUE
+              </button>
+            )}
+          </div>
+        )}
+
+        {derailed && (
+          <div className="spad-overlay">
+            <span>COLLISION & DERAILED! {telemetry.collisionInfo?.withId}</span>
+            <button type="button" className="hud-pill" onClick={reset}>
+              RESTART
+            </button>
+          </div>
+        )}
+
+        {!derailed && missionFailed && (
+          <div className="spad-overlay">
+            <span>MISSION FAILED — {telemetry.missionFailReason}</span>
+            <button type="button" className="hud-pill" onClick={reset}>
+              RESTART
+            </button>
+          </div>
+        )}
+
+        {missionComplete && (
+          <div className="spad-overlay" style={{ background: 'rgba(6, 95, 70, 0.95)' }}>
+            <span>
+              🎉 MISSION COMPLETE — ALL PASSENGERS DELIVERED! FINAL SCORE: {score} PTS • 🏆 {trophies}
+            </span>
+            <button type="button" className="hud-pill active" onClick={reset}>
+              PLAY AGAIN (R)
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Settings Modal */}
+      {settingsOpen && (
         <div
-          className="overtake-banner"
           style={{
-            top: '116px',
-            borderColor: clearanceFlag.color === 'GREEN' ? '#22c55e' : '#ef4444',
-            background: clearanceFlag.color === 'GREEN' ? 'rgba(6, 78, 59, 0.94)' : 'rgba(127, 29, 29, 0.94)',
+            position: 'absolute',
+            top: '62px',
+            left: '14px',
+            background: 'rgba(9, 13, 22, 0.94)',
+            backdropFilter: 'blur(12px)',
+            border: '1px solid rgba(56, 189, 248, 0.4)',
+            borderRadius: '12px',
+            padding: '14px',
+            zIndex: 45,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+            fontFamily: 'monospace',
+            minWidth: '280px',
           }}
         >
-          <span style={{ color: '#fff', fontWeight: 800 }}>
-            {clearanceFlag.color === 'GREEN' ? '🏁 ' : '🚩 '}
-            {clearanceFlag.text}
-          </span>
-        </div>
-      )}
-
-      {/* Mission Complete Overlay at Final Station */}
-      {missionComplete && (
-        <div className="spad-overlay" style={{ background: 'rgba(6, 95, 70, 0.95)', top: '42%' }}>
-          <span>
-            🎉 MISSION COMPLETE — ALL PASSENGERS DELIVERED! FINAL SCORE: {score} PTS
-          </span>
-          <button type="button" className="hud-pill active" onClick={reset}>
-            PLAY AGAIN (R)
-          </button>
-        </div>
-      )}
-
-      {/* Reward / Penalty Toast */}
-      {lastReward && Date.now() - lastReward.id < 3200 && (
-        <div
-          className="overtake-banner"
-          style={{
-            top: '170px',
-            borderColor: lastReward.penalty ? '#ef4444' : '#22c55e',
-            background: lastReward.penalty ? 'rgba(127, 29, 29, 0.92)' : 'rgba(6, 78, 59, 0.92)',
-          }}
-        >
-          <span style={{ color: lastReward.penalty ? '#fecaca' : '#86efac', fontWeight: 800 }}>
-            {lastReward.penalty ? '⚠ ' : '★ '}
-            {lastReward.text}
-          </span>
-        </div>
-      )}
-
-      {/* 1 km Advance Station Stop Warning */}
-      {!paused && !derailed && !missionFailed && nextStation && nextStation.distanceM <= 1000 && nextStation.distanceM > 80 && (
-        <div
-          className="overtake-banner"
-          style={{ top: '66px', borderColor: '#facc15', background: 'rgba(15, 23, 42, 0.9)' }}
-        >
-          <span style={{ color: '#fde047', fontWeight: 700 }}>
-            APPROACHING {nextStation.name.toUpperCase()} ({nextStation.distanceM}m) — STOP IN YELLOW BOX (PRESS {nextStation.assignedPlatform})
-          </span>
-        </div>
-      )}
-
-      {/* Backend 15s Slow-Down Overspeed Alert */}
-      {!paused && !derailed && !missionFailed && !redSignalAlert && overspeedAlert && (
-        <div className="spad-overlay" style={{ top: '120px', background: 'rgba(220, 38, 38, 0.92)' }}>
-          <span>
-            {overspeedAlert.autoBraking
-              ? `⚠ ATP AUTO-BRAKING (${overspeedAlert.speedKmh} > ${overspeedAlert.limitKmh} KM/H)`
-              : `⚠ OVERSPEED (${overspeedAlert.speedKmh} > ${overspeedAlert.limitKmh} KM/H) — SLOW DOWN IN ${overspeedAlert.countdownS}s!`}
-          </span>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <strong style={{ color: '#f8fafc' }}>CAB &amp; GAME SETTINGS</strong>
+            <button type="button" className="hud-pill" onClick={() => setSettingsOpen(false)}>
+              CLOSE
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`hud-pill ${input.autoThrottle ? 'active' : ''}`}
+              onClick={() => updateInput({ autoThrottle: !input.autoThrottle })}
+            >
+              {input.autoThrottle ? 'AUTO CRUISE: ON (T)' : 'AUTO CRUISE: OFF (T)'}
+            </button>
+            <button
+              type="button"
+              className={`hud-pill ${input.pantographUp ? 'active' : ''}`}
+              onClick={() => updateInput({ pantographUp: !input.pantographUp })}
+            >
+              {input.pantographUp ? 'ELECTRIC +25% (P)' : 'DIESEL (P)'}
+            </button>
+            <button
+              type="button"
+              className="hud-pill active"
+              onClick={() => setViewMode((m) => (m === 'TOP' ? 'SIDE' : 'TOP'))}
+            >
+              VIEW: {viewMode} (V)
+            </button>
+          </div>
+          <div>
+            <div style={{ fontSize: '0.7rem', color: '#94a3b8', marginBottom: '4px' }}>WEATHER</div>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              {Object.values(WEATHER_CONDITIONS).map((w) => (
+                <button
+                  key={w}
+                  type="button"
+                  className={`hud-pill ${weather === w ? 'active' : ''}`}
+                  onClick={() => setWeather(w)}
+                >
+                  {w}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div style={{ fontSize: '0.7rem', color: '#94a3b8', marginBottom: '4px' }}>DIFFICULTY</div>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              {['EASY', 'MEDIUM', 'HARD'].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  className={`hud-pill ${difficulty === d ? 'active' : ''}`}
+                  onClick={() => setDifficulty(d)}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
@@ -590,41 +676,9 @@ export default function App() {
         </div>
       )}
 
-      {/* Rail Collision Avoidance System Popup (Stops train without restarting game!) */}
-      {!derailed && !missionFailed && redSignalAlert && (
-        <div className="spad-overlay">
-          <span>
-            ⚠ RAIL COLLISION SYSTEM STOPPED TRAIN AT {redSignalAlert.signalId} (RED SIGNAL) — WAIT OR CONTINUE
-          </span>
-          {(telemetry?.train?.speedMs || 0) < 0.3 && (
-            <button type="button" className="hud-pill active" onClick={acknowledgeRedSignal}>
-              CONTINUE
-            </button>
-          )}
-        </div>
-      )}
-
-      {derailed && (
-        <div className="spad-overlay">
-          <span>COLLISION & DERAILED! {telemetry.collisionInfo?.withId}</span>
-          <button type="button" className="hud-pill" onClick={reset}>
-            RESTART
-          </button>
-        </div>
-      )}
-
-      {!derailed && missionFailed && (
-        <div className="spad-overlay">
-          <span>MISSION FAILED — {telemetry.missionFailReason}</span>
-          <button type="button" className="hud-pill" onClick={reset}>
-            RESTART
-          </button>
-        </div>
-      )}
-
       {/* Bottom-Left: Key Controls */}
       <div className="hud-controls-hint">
-        <div><strong>↑ (HOLD)</strong> Ramp Power • <strong>↓</strong> Normal Brake • <strong>SPACE/B</strong> E-Brake</div>
+        <div><strong>↑ (HOLD)</strong> Power • <strong>T</strong> Auto-Cruise • <strong>↓</strong> Brake • <strong>SPACE/B</strong> E-Brake</div>
         <div><strong>P</strong> Pantograph (+25%) • <strong>1–4</strong> Platform • <strong>E</strong> Step Down</div>
         <div><strong>← / →</strong> Crossover • <strong>V</strong> View • <strong>H / G</strong> Horns • <strong>R</strong> Restart</div>
       </div>
@@ -632,7 +686,7 @@ export default function App() {
       {/* Bottom-Center: Corridor Mini-Map */}
       <div className="hud-minimap">
         <div className="bar-label">
-          <span>CORRIDOR MAP (0.0 – 5.0 KM)</span>
+          <span>CORRIDOR MAP (0.0 – 7.5 KM • 6 STATIONS)</span>
           <span>{(posM / 1000).toFixed(2)} km</span>
         </div>
         <div className="minimap-track">
