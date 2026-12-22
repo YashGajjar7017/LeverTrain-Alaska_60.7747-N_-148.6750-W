@@ -103,6 +103,7 @@ export function useSimulation() {
     collisionInfo: null,
     missionFailed: false,
     missionFailReason: null,
+    missionComplete: false,
     completedStations: [],
     doorsOpen: false,
     doorTimerS: 0,
@@ -114,11 +115,15 @@ export function useSimulation() {
     overspeedTimerS: 15,
     spadClearTimerS: 0,
     crossingIncident: null,
-    crossingTriggered: Math.random() > 0.55, // Randomize whether crossing obstacle occurs this run
+    crossingTriggered: Math.random() > 0.55,
     priorityOvertake: null,
-    overtakeTriggered: Math.random() > 0.65, // Randomize whether priority overtake occurs this run
+    overtakeTriggered: Math.random() > 0.65,
     sidingLane: 0,
     sidingWindow: null,
+    pendingLaneSwitch: null, // { targetLane, timerS: 4.5 }
+    clearanceFlag: null, // { color: 'GREEN'|'RED', text, timerS }
+    departureHornsRequired: true,
+    departureHornCount: 0,
     score: 0,
     rewardedCrossings: [],
     lastReward: null,
@@ -151,7 +156,7 @@ export function useSimulation() {
         let latestResult = null;
 
         while (sim.accumulator >= DT) {
-          if (!sim.derailed && !sim.missionFailed) {
+          if (!sim.derailed && !sim.missionFailed && !sim.missionComplete) {
             const prevPos = sim.train.positionM;
 
             // Evaluate signals first so RED signal interlocks forward departure
@@ -172,14 +177,17 @@ export function useSimulation() {
               preNextSig.positionM - sim.train.positionM <= 35 &&
               sim.train.speedMs < 1.5;
 
-            const effectiveSpec = sim.input.pantographUp
-              ? {
-                  ...DEFAULT_TRAIN_SPEC,
-                  maxTractiveEffortN: DEFAULT_TRAIN_SPEC.maxTractiveEffortN * 1.25,
-                  maxPowerW: DEFAULT_TRAIN_SPEC.maxPowerW * 1.25,
-                  maxSpeedMs: DEFAULT_TRAIN_SPEC.maxSpeedMs * 1.15,
-                }
-              : DEFAULT_TRAIN_SPEC;
+            const mult =
+              (sim.input.pantographUp ? 1.25 : 1.0) * (sim.playerLane === 1 ? 1.5 : 1.0);
+            const effectiveSpec =
+              mult !== 1.0
+                ? {
+                    ...DEFAULT_TRAIN_SPEC,
+                    maxTractiveEffortN: DEFAULT_TRAIN_SPEC.maxTractiveEffortN * mult,
+                    maxPowerW: DEFAULT_TRAIN_SPEC.maxPowerW * mult,
+                    maxSpeedMs: DEFAULT_TRAIN_SPEC.maxSpeedMs * (sim.playerLane === 1 ? 1.35 : 1.15),
+                  }
+                : DEFAULT_TRAIN_SPEC;
 
             const curSeg = VERTICAL_SLICE_CORRIDOR.segments.find(
               (s) => sim.train.positionM >= s.startM && sim.train.positionM <= s.endM
@@ -229,6 +237,43 @@ export function useSimulation() {
               }
             }
 
+            // 4.5s delayed blinking lane switch countdown
+            if (sim.pendingLaneSwitch) {
+              sim.pendingLaneSwitch.timerS -= DT;
+              if (sim.pendingLaneSwitch.timerS <= 0) {
+                const target = sim.pendingLaneSwitch.targetLane;
+                sim.transitions = [
+                  ...sim.transitions.slice(-6),
+                  {
+                    startM: sim.train.positionM,
+                    endM: sim.train.positionM + 70,
+                    fromLane: sim.playerLane,
+                    toLane: target,
+                  },
+                ];
+                sim.playerLane = target;
+                sim.pendingLaneSwitch = null;
+              }
+            }
+
+            // Clearance flag timer
+            if (sim.clearanceFlag) {
+              sim.clearanceFlag.timerS -= DT;
+              if (sim.clearanceFlag.timerS <= 0) sim.clearanceFlag = null;
+            }
+
+            // 3x compulsory departure horn check
+            if (sim.departureHornsRequired && sim.train.speedMs > 4.0) {
+              sim.departureHornsRequired = false;
+              if (sim.departureHornCount >= 3) {
+                sim.score += 200;
+                sim.lastReward = { text: '+200 3x DEPARTURE HORN BONUS!', id: Date.now() };
+              } else {
+                sim.score = Math.max(0, sim.score - 100);
+                sim.lastReward = { text: '-100 PENALTY: MISSED 3x DEPARTURE HORN!', id: Date.now(), penalty: true };
+              }
+            }
+
             // Dynamic High-Priority Express Overtake (places a clean passing siding ahead of train)
             if (!sim.overtakeTriggered && sim.train.positionM >= 750 && sim.train.positionM <= 950) {
               sim.overtakeTriggered = true;
@@ -267,6 +312,7 @@ export function useSimulation() {
                     sim.sidingWindow = { ...sim.sidingWindow, endM: Math.max(sim.sidingWindow.endM, mergeStart + 65) };
                   }
                   sim.sidingLane = 0;
+                  sim.clearanceFlag = { color: 'GREEN', text: 'GREEN FLAG — TRACK CLEAR AHEAD!', timerS: 5.0 };
                 }
               }
             }
@@ -460,6 +506,7 @@ export function useSimulation() {
             collisionInfo: sim.collisionInfo,
             missionFailed: sim.missionFailed,
             missionFailReason: sim.missionFailReason,
+            missionComplete: sim.missionComplete,
             redSignalAlert: sim.redSignalAlert,
             overspeedAlert: sim.overspeedAlert,
             nearestTrainAheadM: aheadOnLane ? Math.round(aheadOnLane.positionM - sim.train.positionM) : null,
@@ -485,6 +532,10 @@ export function useSimulation() {
             ),
             score: sim.score,
             lastReward: sim.lastReward,
+            pendingLaneSwitch: sim.pendingLaneSwitch,
+            clearanceFlag: sim.clearanceFlag,
+            departureHornsRequired: sim.departureHornsRequired,
+            departureHornCount: sim.departureHornCount,
             forces: latestResult?.forces || { fThrottle: 0, mu: 0.35 },
             track: latestResult?.track || { gradePct: 0 },
             signals,
@@ -536,7 +587,7 @@ export function useSimulation() {
         }
         return;
       }
-      // 3-track switching (Track 0 = Left, Track 1 = Center, Track 2 = Right opposing)
+      // Delayed 4.5s blinking track switch (Track 0 = Left, Track 1 = Center +50%, Track 2 = Right)
       const target = Math.max(0, Math.min(2, deltaOrLane));
       if (target === 2) {
         const opposingNearby = sim.aiTrains.some(
@@ -545,16 +596,9 @@ export function useSimulation() {
         if (opposingNearby) return;
       }
       if (target !== sim.playerLane) {
-        sim.transitions = [
-          ...sim.transitions.slice(-6),
-          {
-            startM: sim.train.positionM,
-            endM: sim.train.positionM + 65,
-            fromLane: sim.playerLane,
-            toLane: target,
-          },
-        ];
-        sim.playerLane = target;
+        sim.pendingLaneSwitch = { targetLane: target, timerS: 4.5 };
+      } else {
+        sim.pendingLaneSwitch = null;
       }
     }
   }, []);
@@ -564,8 +608,11 @@ export function useSimulation() {
       window.signallockIPC.awardHorn();
       return;
     }
-    const crossings = [650, 1750, 2950, 4100];
     const sim = localRef.current;
+    if (sim.departureHornsRequired) {
+      sim.departureHornCount += 1;
+    }
+    const crossings = [650, 1750, 2950, 4100];
     const pos = sim.train.positionM;
     const nearXing = crossings.find((cx) => cx - pos > 0 && cx - pos <= 350 && !sim.rewardedCrossings.includes(cx));
     if (nearXing) {
@@ -603,6 +650,13 @@ export function useSimulation() {
             id: Date.now(),
           };
           sim.stationTimeRemainingS = 90;
+          sim.departureHornsRequired = true;
+          sim.departureHornCount = 0;
+          const fullStn = VERTICAL_SLICE_CORRIDOR.stations.find((s) => s.id === stn.id);
+          if (fullStn?.isFinal) {
+            sim.missionComplete = true;
+            sim.driverOnPlatform = false;
+          }
         }
       }
     }
@@ -690,6 +744,7 @@ export function useSimulation() {
       localRef.current.collisionInfo = null;
       localRef.current.missionFailed = false;
       localRef.current.missionFailReason = null;
+      localRef.current.missionComplete = false;
       localRef.current.completedStations = [];
       localRef.current.doorsOpen = false;
       localRef.current.doorTimerS = 0;
@@ -706,6 +761,10 @@ export function useSimulation() {
       localRef.current.overtakeTriggered = Math.random() > 0.65;
       localRef.current.sidingLane = 0;
       localRef.current.sidingWindow = null;
+      localRef.current.pendingLaneSwitch = null;
+      localRef.current.clearanceFlag = null;
+      localRef.current.departureHornsRequired = true;
+      localRef.current.departureHornCount = 0;
       localRef.current.score = 0;
       localRef.current.rewardedCrossings = [];
       localRef.current.lastReward = null;

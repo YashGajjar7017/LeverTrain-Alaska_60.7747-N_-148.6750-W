@@ -85,6 +85,7 @@ let derailed = false;
 let collisionInfo = null;
 let missionFailed = false;
 let missionFailReason = null;
+let missionComplete = false;
 let completedStations = [];
 let doorsOpen = false;
 let doorTimerS = 0;
@@ -101,6 +102,10 @@ let priorityOvertake = null;
 let overtakeTriggered = Math.random() > 0.65;
 let sidingLane = 0;
 let sidingWindow = null;
+let pendingLaneSwitch = null;
+let clearanceFlag = null;
+let departureHornsRequired = true;
+let departureHornCount = 0;
 let score = 0;
 let rewardedCrossings = [];
 let lastReward = null;
@@ -131,7 +136,7 @@ function tick() {
 
     while (accumulator >= DT) {
       let latestResult = null;
-      if (!derailed && !missionFailed) {
+      if (!derailed && !missionFailed && !missionComplete) {
         const prevPos = trainState.positionM;
         const preLaneTrains = [
           { id: 'PLAYER', positionM: trainState.positionM, lengthM: trainSpec.lengthM },
@@ -150,14 +155,16 @@ function tick() {
           preNextSig.positionM - trainState.positionM <= 35 &&
           trainState.speedMs < 1.5;
 
-        const effectiveSpec = input.pantographUp
-          ? {
-              ...trainSpec,
-              maxTractiveEffortN: trainSpec.maxTractiveEffortN * 1.25,
-              maxPowerW: trainSpec.maxPowerW * 1.25,
-              maxSpeedMs: trainSpec.maxSpeedMs * 1.15,
-            }
-          : trainSpec;
+        const mult = (input.pantographUp ? 1.25 : 1.0) * (playerLane === 1 ? 1.5 : 1.0);
+        const effectiveSpec =
+          mult !== 1.0
+            ? {
+                ...trainSpec,
+                maxTractiveEffortN: trainSpec.maxTractiveEffortN * mult,
+                maxPowerW: trainSpec.maxPowerW * mult,
+                maxSpeedMs: trainSpec.maxSpeedMs * (playerLane === 1 ? 1.35 : 1.15),
+              }
+            : trainSpec;
 
         const curSeg = corridor.segments.find(
           (s) => trainState.positionM >= s.startM && trainState.positionM <= s.endM
@@ -202,6 +209,35 @@ function tick() {
           }
         }
 
+        if (pendingLaneSwitch) {
+          pendingLaneSwitch.timerS -= DT;
+          if (pendingLaneSwitch.timerS <= 0) {
+            const target = pendingLaneSwitch.targetLane;
+            transitions = [
+              ...transitions.slice(-6),
+              { startM: trainState.positionM, endM: trainState.positionM + 70, fromLane: playerLane, toLane: target },
+            ];
+            playerLane = target;
+            pendingLaneSwitch = null;
+          }
+        }
+
+        if (clearanceFlag) {
+          clearanceFlag.timerS -= DT;
+          if (clearanceFlag.timerS <= 0) clearanceFlag = null;
+        }
+
+        if (departureHornsRequired && trainState.speedMs > 4.0) {
+          departureHornsRequired = false;
+          if (departureHornCount >= 3) {
+            score += 200;
+            lastReward = { text: '+200 3x DEPARTURE HORN BONUS!', id: Date.now() };
+          } else {
+            score = Math.max(0, score - 100);
+            lastReward = { text: '-100 PENALTY: MISSED 3x DEPARTURE HORN!', id: Date.now(), penalty: true };
+          }
+        }
+
         if (!overtakeTriggered && trainState.positionM >= 750 && trainState.positionM <= 950) {
           overtakeTriggered = true;
           const sidStart = Math.round(trainState.positionM + 40);
@@ -232,6 +268,7 @@ function tick() {
                 sidingWindow = { ...sidingWindow, endM: Math.max(sidingWindow.endM, mergeStart + 65) };
               }
               sidingLane = 0;
+              clearanceFlag = { color: 'GREEN', text: 'GREEN FLAG — TRACK CLEAR AHEAD!', timerS: 5.0 };
             }
           }
         }
@@ -253,6 +290,13 @@ function tick() {
         if (currentBlockIdx > lastSignalBlockIndex) {
           lastSignalBlockIndex = currentBlockIdx;
           stationTimeRemainingS = 90;
+          departureHornsRequired = true;
+          departureHornCount = 0;
+          const fullStn = corridor.stations.find((s) => s.id === stn.id);
+          if (fullStn?.isFinal) {
+            missionComplete = true;
+            driverOnPlatform = false;
+          }
         }
 
         const nextReqStn = getNextRequiredStation(trainState.positionM, completedStations);
@@ -411,6 +455,7 @@ function tick() {
             collisionInfo,
             missionFailed,
             missionFailReason,
+            missionComplete,
             redSignalAlert,
             overspeedAlert,
             nearestTrainAheadM: aheadOnLane ? Math.round(aheadOnLane.positionM - trainState.positionM) : null,
@@ -426,6 +471,10 @@ function tick() {
             sidingWindow,
             score,
             lastReward,
+            pendingLaneSwitch,
+            clearanceFlag,
+            departureHornsRequired,
+            departureHornCount,
             currentSpeedLimitKmh: Math.round(
               (corridor.segments.find(
                 (s) => trainState.positionM >= s.startM && trainState.positionM <= s.endM
@@ -472,15 +521,16 @@ parentPort.on('message', (msg) => {
         if (opposingNearby) break;
       }
       if (target !== playerLane) {
-        transitions = [
-          ...transitions.slice(-6),
-          { startM: trainState.positionM, endM: trainState.positionM + 65, fromLane: playerLane, toLane: target },
-        ];
-        playerLane = target;
+        pendingLaneSwitch = { targetLane: target, timerS: 4.5 };
+      } else {
+        pendingLaneSwitch = null;
       }
       break;
     }
     case 'awardHorn': {
+      if (departureHornsRequired) {
+        departureHornCount += 1;
+      }
       const crossings = [650, 1750, 2950, 4100];
       const pos = trainState.positionM;
       const nearXing = crossings.find((cx) => cx - pos > 0 && cx - pos <= 350 && !rewardedCrossings.includes(cx));
@@ -510,6 +560,13 @@ parentPort.on('message', (msg) => {
             id: Date.now(),
           };
           stationTimeRemainingS = 90;
+          departureHornsRequired = true;
+          departureHornCount = 0;
+          const fullStn = corridor.stations.find((s) => s.id === stn.id);
+          if (fullStn?.isFinal) {
+            missionComplete = true;
+            driverOnPlatform = false;
+          }
         }
       }
       break;
@@ -550,6 +607,7 @@ parentPort.on('message', (msg) => {
       collisionInfo = null;
       missionFailed = false;
       missionFailReason = null;
+      missionComplete = false;
       completedStations = [];
       doorsOpen = false;
       doorTimerS = 0;
@@ -566,6 +624,10 @@ parentPort.on('message', (msg) => {
       overtakeTriggered = Math.random() > 0.65;
       sidingLane = 0;
       sidingWindow = null;
+      pendingLaneSwitch = null;
+      clearanceFlag = null;
+      departureHornsRequired = true;
+      departureHornCount = 0;
       score = 0;
       rewardedCrossings = [];
       lastReward = null;

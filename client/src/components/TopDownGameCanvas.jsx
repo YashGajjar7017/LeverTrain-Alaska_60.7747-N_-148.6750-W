@@ -178,9 +178,12 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
       const noseScreenY = height * 0.58;
       const worldToY = (m) => noseScreenY - (m - trainPosM) * pxPerM;
       const centerX = width * 0.5;
+      // Gentle natural S-curve along corridor so track feels organic & real
+      const curveOffsetAt = (m) => Math.sin(m / 680) * 36;
       // 3-track mainline: lane 0 = Left (-64), lane 1 = Center (0), lane 2 = Right (+64)
       const laneToX = (laneVal, m) =>
         centerX +
+        curveOffsetAt(m) +
         (laneVal - 1) * 64 +
         (laneVal < 0.5 ? getPlatformOffsetPx(m, platformChoice) : 0);
 
@@ -263,26 +266,46 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         }
       });
 
-      // 3. 3-Track Ballast Bed (Track 0 = Left, Track 1 = Center, Track 2 = Right Opposing)
-      ctx.fillStyle = 'rgba(24, 30, 42, 0.92)';
-      ctx.fillRect(centerX - 64 - 26, 0, 128 + 52, height);
-
+      // 3. 3-Track Curved Ballast Bed (Track 0 = Left, Track 1 = Center, Track 2 = Right Opposing)
       const startSleeper = Math.floor(minM / 1.8) * 1.8;
-      const drawTrack = (laneX) => {
-        ctx.fillStyle = '#242d3c';
-        ctx.fillRect(laneX - 16, 0, 32, height);
+      const drawTrack = (laneIndex) => {
+        // Curved sleepers following corridor curve
         ctx.fillStyle = '#3d312e';
         for (let m = startSleeper; m <= maxM; m += 1.8) {
-          ctx.fillRect(laneX - 13, worldToY(m) - 1.5, 26, 3);
+          const lx = centerX + curveOffsetAt(m) + (laneIndex - 1) * 64;
+          const sy = worldToY(m);
+          ctx.fillRect(lx - 13, sy - 1.5, 26, 3);
         }
-        ctx.fillStyle = '#94a3b8';
-        ctx.fillRect(laneX - 8, 0, 2.5, height);
-        ctx.fillRect(laneX + 5.5, 0, 2.5, height);
+        // Curved steel rails
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 2.5;
+        [-7.5, 7.5].forEach((ro) => {
+          ctx.beginPath();
+          for (let m = minM; m <= maxM; m += 12) {
+            const rx = centerX + curveOffsetAt(m) + (laneIndex - 1) * 64 + ro;
+            const ry = worldToY(m);
+            if (m === minM) ctx.moveTo(rx, ry);
+            else ctx.lineTo(rx, ry);
+          }
+          ctx.stroke();
+        });
       };
 
-      drawTrack(centerX - 64); // Track 0 (Left)
-      drawTrack(centerX);      // Track 1 (Center)
-      drawTrack(centerX + 64); // Track 2 (Right Opposing)
+      // Curved ballast strip
+      ctx.strokeStyle = 'rgba(24, 30, 42, 0.92)';
+      ctx.lineWidth = 178;
+      ctx.beginPath();
+      for (let m = minM; m <= maxM; m += 16) {
+        const bx = centerX + curveOffsetAt(m);
+        const by = worldToY(m);
+        if (m === minM) ctx.moveTo(bx, by);
+        else ctx.lineTo(bx, by);
+      }
+      ctx.stroke();
+
+      drawTrack(0); // Track 1 (Left)
+      drawTrack(1); // Track 2 (Center +50% Express)
+      drawTrack(2); // Track 3 (Right Opposing)
 
       // Smoothly curved Left Passing Siding Loop matching train's exact S-curve
       if (sidingWindow && maxM >= sidingWindow.startM - 40 && minM <= sidingWindow.endM + 40) {
@@ -401,15 +424,34 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
               ctx.fillRect(px - 12, worldToY(m) - 1.5, 24, 3);
             }
 
-            // Double steel rails (fan-in, parallel platform, fan-out)
+            // Smooth Bezier S-curves before AND after every station (no sharp straight diagonal lines!)
+            const baseSplitStartX = centerX + curveOffsetAt(stn.splitStartM) - 64;
+            const baseSplitEndX = centerX + curveOffsetAt(stn.splitEndM) - 64;
+            const platCurveXStart = centerX + curveOffsetAt(stn.startM) - 64 - (p - 1) * PLATFORM_SPACING_PX;
+            const platCurveXEnd = centerX + curveOffsetAt(stn.endM) - 64 - (p - 1) * PLATFORM_SPACING_PX;
+
             ctx.strokeStyle = '#94a3b8';
             ctx.lineWidth = 2.5;
             [-7, 7].forEach((ro) => {
               ctx.beginPath();
-              ctx.moveTo(baseTrackX + ro, ySplitStart);
-              ctx.lineTo(px + ro, yPlatStart);
-              ctx.lineTo(px + ro, yPlatEnd);
-              ctx.lineTo(baseTrackX + ro, ySplitEnd);
+              ctx.moveTo(baseSplitStartX + ro, ySplitStart);
+              ctx.bezierCurveTo(
+                baseSplitStartX + ro,
+                (ySplitStart + yPlatStart) * 0.5,
+                platCurveXStart + ro,
+                (ySplitStart + yPlatStart) * 0.5,
+                platCurveXStart + ro,
+                yPlatStart
+              );
+              ctx.lineTo(platCurveXEnd + ro, yPlatEnd);
+              ctx.bezierCurveTo(
+                platCurveXEnd + ro,
+                (yPlatEnd + ySplitEnd) * 0.5,
+                baseSplitEndX + ro,
+                (yPlatEnd + ySplitEnd) * 0.5,
+                baseSplitEndX + ro,
+                ySplitEnd
+              );
               ctx.stroke();
             });
           }

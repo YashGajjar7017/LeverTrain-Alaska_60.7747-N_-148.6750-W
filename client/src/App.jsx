@@ -45,10 +45,15 @@ export default function App() {
   const currentAspect = telemetry?.nextSignal?.aspect;
   const derailed = Boolean(telemetry?.derailed);
   const missionFailed = Boolean(telemetry?.missionFailed);
+  const missionComplete = Boolean(telemetry?.missionComplete);
   const redSignalAlert = telemetry?.redSignalAlert;
   const overspeedAlert = telemetry?.overspeedAlert;
   const crossingIncident = telemetry?.crossingIncident;
   const priorityOvertake = telemetry?.priorityOvertake;
+  const pendingLaneSwitch = telemetry?.pendingLaneSwitch;
+  const clearanceFlag = telemetry?.clearanceFlag;
+  const departureHornsRequired = telemetry?.departureHornsRequired;
+  const departureHornCount = telemetry?.departureHornCount ?? 0;
 
   useEffect(() => {
     if (spadCount > prevSpadCount.current) soundEngine.playSpadAlarm();
@@ -431,13 +436,98 @@ export default function App() {
         </div>
       )}
 
-      {/* Reward Toast */}
+      {/* Permanent 3-Arrow Guidance Bar + 4.5s Blinking Lane Change & Express +50% Prompt */}
+      {!paused && !derailed && !missionFailed && !missionComplete && !driverOnPlatform && (
+        <div className="overtake-banner" style={{ top: '64px', borderColor: '#38bdf8' }}>
+          <button
+            type="button"
+            className={`hud-pill ${
+              pendingLaneSwitch?.targetLane === 0 || (nextStation && nextStation.distanceM < 900)
+                ? 'blink-left'
+                : playerLane === 0
+                ? 'active'
+                : ''
+            }`}
+            onClick={() => armLaneSwitch(0)}
+          >
+            ◄ LEFT {nextStation && nextStation.distanceM < 900 ? '(STATION)' : ''}
+          </button>
+          <button
+            type="button"
+            className={`hud-pill ${
+              pendingLaneSwitch?.targetLane === 1
+                ? 'blink-left'
+                : playerLane === 1
+                ? 'active'
+                : ''
+            }`}
+            onClick={() => armLaneSwitch(1)}
+          >
+            ▲ CENTER (+50% EXPRESS)
+          </button>
+          <button
+            type="button"
+            className={`hud-pill ${pendingLaneSwitch?.targetLane === 2 ? 'blink-left' : ''}`}
+            onClick={() => armLaneSwitch(2)}
+          >
+            ► RIGHT (OPPOSING)
+          </button>
+          {pendingLaneSwitch && (
+            <span style={{ color: '#fde047', fontWeight: 700 }}>
+              CHANGING IN {Math.ceil(pendingLaneSwitch.timerS)}s...
+            </span>
+          )}
+          {departureHornsRequired && (
+            <span style={{ color: '#7dd3fc', fontWeight: 700 }}>
+              HORN 3x TO DEPART ({Math.min(3, departureHornCount)}/3)
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Track Clearance Flag (Green/Red) after Passing Train */}
+      {clearanceFlag && (
+        <div
+          className="overtake-banner"
+          style={{
+            top: '116px',
+            borderColor: clearanceFlag.color === 'GREEN' ? '#22c55e' : '#ef4444',
+            background: clearanceFlag.color === 'GREEN' ? 'rgba(6, 78, 59, 0.94)' : 'rgba(127, 29, 29, 0.94)',
+          }}
+        >
+          <span style={{ color: '#fff', fontWeight: 800 }}>
+            {clearanceFlag.color === 'GREEN' ? '🏁 ' : '🚩 '}
+            {clearanceFlag.text}
+          </span>
+        </div>
+      )}
+
+      {/* Mission Complete Overlay at Final Station */}
+      {missionComplete && (
+        <div className="spad-overlay" style={{ background: 'rgba(6, 95, 70, 0.95)', top: '42%' }}>
+          <span>
+            🎉 MISSION COMPLETE — ALL PASSENGERS DELIVERED! FINAL SCORE: {score} PTS
+          </span>
+          <button type="button" className="hud-pill active" onClick={reset}>
+            PLAY AGAIN (R)
+          </button>
+        </div>
+      )}
+
+      {/* Reward / Penalty Toast */}
       {lastReward && Date.now() - lastReward.id < 3200 && (
         <div
           className="overtake-banner"
-          style={{ top: '170px', borderColor: '#22c55e', background: 'rgba(6, 78, 59, 0.92)' }}
+          style={{
+            top: '170px',
+            borderColor: lastReward.penalty ? '#ef4444' : '#22c55e',
+            background: lastReward.penalty ? 'rgba(127, 29, 29, 0.92)' : 'rgba(6, 78, 59, 0.92)',
+          }}
         >
-          <span style={{ color: '#86efac', fontWeight: 800 }}>★ {lastReward.text}</span>
+          <span style={{ color: lastReward.penalty ? '#fecaca' : '#86efac', fontWeight: 800 }}>
+            {lastReward.penalty ? '⚠ ' : '★ '}
+            {lastReward.text}
+          </span>
         </div>
       )}
 
