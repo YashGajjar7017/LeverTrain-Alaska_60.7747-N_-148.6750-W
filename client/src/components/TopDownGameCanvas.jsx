@@ -109,11 +109,24 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
     const ctx = canvas.getContext('2d');
 
     let terrainPattern = null;
+    let terrainTileSize = 512;
     const terrainImg = new Image();
     terrainImg.src = './assets/alaska_terrain.jpg';
     terrainImg.onload = () => {
-      terrainPattern = ctx.createPattern(terrainImg, 'repeat');
+      // Pre-bake into a fast 512x512 offscreen canvas so 60fps scrolling has zero lag
+      const tile = document.createElement('canvas');
+      tile.width = terrainTileSize;
+      tile.height = terrainTileSize;
+      tile.getContext('2d').drawImage(terrainImg, 0, 0, terrainTileSize, terrainTileSize);
+      terrainPattern = ctx.createPattern(tile, 'repeat');
     };
+
+    const snowFlakes = Array.from({ length: 85 }, () => ({
+      x: Math.random(),
+      y: Math.random(),
+      r: 1.5 + Math.random() * 2.2,
+      speed: 0.4 + Math.random() * 0.6,
+    }));
 
     let locoSprite = null;
     const locoImg = new Image();
@@ -174,19 +187,50 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // 1. World-locked Scrolling Alaska Terrain
+      // 1. World-locked Scrolling Terrain + Dynamic Biomes (Mountains/Waterfall -> Desert -> Winter)
       if (terrainPattern) {
         ctx.save();
-        const scrollPx = (trainPosM * pxPerM) % terrainImg.height;
+        const scrollPx = (trainPosM * pxPerM) % terrainTileSize;
         ctx.translate(0, scrollPx);
         ctx.fillStyle = terrainPattern;
-        ctx.fillRect(0, -terrainImg.height, width, height + terrainImg.height * 2);
+        ctx.fillRect(0, -terrainTileSize, width, height + terrainTileSize * 2);
         ctx.restore();
-        ctx.fillStyle = 'rgba(7, 11, 20, 0.28)';
+        ctx.fillStyle = 'rgba(7, 11, 20, 0.25)';
         ctx.fillRect(0, 0, width, height);
       } else {
         ctx.fillStyle = '#0f1f1c';
         ctx.fillRect(0, 0, width, height);
+      }
+
+      // Biome overlays & landmarks
+      if (trainPosM >= 1700 && trainPosM < 3400) {
+        // Desert Canyon tint
+        ctx.fillStyle = 'rgba(180, 83, 9, 0.34)';
+        ctx.fillRect(0, 0, width, height);
+      } else if (trainPosM >= 3400) {
+        // Winter Snow tint
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.38)';
+        ctx.fillRect(0, 0, width, height);
+      }
+
+      // Animated Mountain Waterfall landmark at 550m..720m
+      if (trainPosM > 300 && trainPosM < 950) {
+        const wyTop = worldToY(700);
+        const wyBot = worldToY(560);
+        const wfX = centerX - 240;
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(wfX - 45, wyTop, 90, wyBot - wyTop);
+        ctx.fillStyle = '#0284c7';
+        ctx.fillRect(wfX - 18, wyTop, 36, wyBot - wyTop);
+        // Animated white foam streaks
+        const wfOff = (now * 0.14) % 28;
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.7)';
+        for (let fy = wyTop + wfOff; fy < wyBot; fy += 28) {
+          ctx.fillRect(wfX - 12, fy, 24, 8);
+        }
+        ctx.fillStyle = '#7dd3fc';
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText('ALPINE WATERFALL', wfX - 46, wyTop - 6);
       }
 
       const minM = trainPosM - (height - noseScreenY) / pxPerM - 25;
@@ -317,7 +361,24 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         });
       }
 
-      // 4. 4-Track Station Split Lanes (P1..P4) with real ballast, sleepers & double rails
+      // Smooth Bezier Turnout Rails for all active/recent track changes
+      transitions.forEach((tr) => {
+        if (tr.endM < minM || tr.startM > maxM) return;
+        const x1 = laneToX(tr.fromLane, tr.startM);
+        const x2 = laneToX(tr.toLane, tr.endM);
+        const y1 = worldToY(tr.startM);
+        const y2 = worldToY(tr.endM);
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 2.5;
+        [-7, 7].forEach((ro) => {
+          ctx.beginPath();
+          ctx.moveTo(x1 + ro, y1);
+          ctx.bezierCurveTo(x1 + ro, (y1 + y2) * 0.5, x2 + ro, (y1 + y2) * 0.5, x2 + ro, y2);
+          ctx.stroke();
+        });
+      });
+
+      // 4. 4-Track Station Split Lanes (P1..P4) with real ballast, sleepers & smooth curved turnouts
       VERTICAL_SLICE_CORRIDOR.stations.forEach((stn) => {
         if (!stn.requiredStop || !stn.splitStartM) return;
         const ySplitStart = worldToY(stn.splitStartM);
@@ -421,8 +482,17 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         const xy = worldToY(xing.positionM);
         if (xy < -100 || xy > height + 100) return;
         const distAhead = xing.positionM - trainPosM;
-        const gatesDown = distAhead < 280 && distAhead > -80;
-        if (gatesDown && !derailed) soundEngine.playCrossingBellIfNear(distAhead);
+        // Smooth gate animation: 1 = closed across road, 0 = smoothly raised/open after train passes
+        let gateClosed = 0;
+        if (distAhead < 280 && distAhead > -40) {
+          gateClosed = 1;
+        } else if (distAhead <= -40 && distAhead > -120) {
+          gateClosed = Math.max(0, 1 - (-40 - distAhead) / 80); // Smoothly opens!
+        }
+        if (gateClosed > 0.5 && !derailed) soundEngine.playCrossingBellIfNear(distAhead);
+        if (speedMs < 0.4 && Math.abs(distAhead) < 220 && Math.random() < 0.008) {
+          soundEngine.playCarHorn();
+        }
 
         ctx.fillStyle = '#1f2937';
         ctx.fillRect(0, xy - 24, width, 48);
@@ -446,14 +516,15 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         ctx.fillRect(leftStopX - 3, xy + 2, 3, 20);
         ctx.fillRect(rightStopX, xy - 22, 3, 20);
 
-        if (gatesDown) {
+        if (gateClosed > 0.05) {
+          const barLen = 44 * gateClosed;
           ctx.strokeStyle = '#ef4444';
           ctx.lineWidth = 4;
           ctx.beginPath();
           ctx.moveTo(leftStopX + 6, xy - 22);
-          ctx.lineTo(leftStopX + 6, xy + 22);
-          ctx.moveTo(rightStopX - 6, xy - 22);
-          ctx.lineTo(rightStopX - 6, xy + 22);
+          ctx.lineTo(leftStopX + 6, xy - 22 + barLen);
+          ctx.moveTo(rightStopX - 6, xy + 22);
+          ctx.lineTo(rightStopX - 6, xy + 22 - barLen);
           ctx.stroke();
 
           [
@@ -870,7 +941,17 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
         ctx.fillText(tun.name.toUpperCase(), centerX + tunW / 2 + 10, (yTop + yBottom) * 0.5);
       });
 
-      // 11. Weather Overlays
+      // 11. Weather & Winter Snow Overlays
+      if (trainPosM >= 3400) {
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.78)';
+        snowFlakes.forEach((f) => {
+          f.y = (f.y + 0.008 * f.speed + speedMs * 0.0002) % 1;
+          f.x = (f.x + Math.sin(now * 0.001 + f.r) * 0.0005 + 1) % 1;
+          ctx.beginPath();
+          ctx.arc(f.x * width, f.y * height, f.r, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
       if (weather === 'WET') {
         ctx.strokeStyle = 'rgba(186, 230, 253, 0.35)';
         ctx.lineWidth = 1.2;

@@ -73,6 +73,7 @@ function getNextRequiredStation(trainPosM, completedList) {
 
 let corridor = VERTICAL_SLICE_CORRIDOR;
 let weather = WEATHER_CONDITIONS.DRY;
+let difficulty = 'MEDIUM';
 let trainSpec = DEFAULT_TRAIN_SPEC;
 let trainState = createInitialTrainState({ positionM: 180 });
 let playerLane = 0;
@@ -162,7 +163,8 @@ function tick() {
           (s) => trainState.positionM >= s.startM && trainState.positionM <= s.endM
         );
         const segLimitMs = curSeg?.speedLimitMs ?? 38.89;
-        const isOverLimit = trainState.speedMs > segLimitMs + 1.5;
+        const toleranceMs = difficulty === 'EASY' ? 3.5 : difficulty === 'HARD' ? 0.5 : 1.5;
+        const isOverLimit = trainState.speedMs > segLimitMs + toleranceMs;
 
         if (isOverLimit) {
           overspeedTimerS = Math.max(0, overspeedTimerS - DT);
@@ -523,6 +525,10 @@ parentPort.on('message', (msg) => {
     }
     case 'weather':
       weather = msg.payload || WEATHER_CONDITIONS.DRY;
+      break;
+    case 'difficulty':
+      difficulty = msg.payload || 'MEDIUM';
+      stationTimeRemainingS = difficulty === 'EASY' ? 110 : difficulty === 'HARD' ? 70 : 90;
       break;
     case 'incident': {
       const { type, blockId, active } = msg.payload;

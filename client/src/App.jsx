@@ -11,6 +11,7 @@ export default function App() {
     telemetry,
     input,
     weather,
+    difficulty,
     paused,
     updateInput,
     armLaneSwitch,
@@ -20,6 +21,7 @@ export default function App() {
     exitPlatformAndDepart,
     acknowledgeRedSignal,
     setWeather,
+    setDifficulty,
     togglePause,
     reset,
   } = useSimulation();
@@ -34,6 +36,10 @@ export default function App() {
   const prevCrossing = useRef(false);
   const prevOvertakeStage = useRef(null);
   const lastThrottleStepMs = useRef(0);
+  const inputRef = useRef(input);
+  const telRef = useRef(telemetry);
+  inputRef.current = input;
+  telRef.current = telemetry;
 
   const spadCount = telemetry?.spadEvents?.length || 0;
   const currentAspect = telemetry?.nextSignal?.aspect;
@@ -82,9 +88,11 @@ export default function App() {
     prevAspect.current = currentAspect;
   }, [currentAspect]);
 
-  // Progressive Hold-to-Power (ArrowUp), Normal Brake (ArrowDown), Emergency Brake (Space/B), Pantograph (P)
+  // Progressive Hold-to-Power (ArrowUp) using refs so keydown never re-binds & causes zero lag
   useEffect(() => {
     const onKeyDown = (e) => {
+      const curInput = inputRef.current;
+      const curTel = telRef.current;
       const k = e.key.toLowerCase();
       if (e.key === 'Escape' && !e.repeat) {
         e.preventDefault();
@@ -101,11 +109,11 @@ export default function App() {
       }
       if (k === 'p' && !e.repeat) {
         soundEngine.playNotchClick(560);
-        updateInput({ pantographUp: !input.pantographUp });
+        updateInput({ pantographUp: !curInput.pantographUp });
         return;
       }
       if (k === 'e' && !e.repeat) {
-        if (telemetry?.driverOnPlatform) {
+        if (curTel?.driverOnPlatform) {
           exitPlatformAndDepart();
         } else {
           setLookAngleRad(0);
@@ -114,7 +122,7 @@ export default function App() {
         return;
       }
       if (k === 'b' && !e.repeat) {
-        const nextE = !input.emergencyBrake;
+        const nextE = !curInput.emergencyBrake;
         soundEngine.playBrakeHiss();
         updateInput({ throttleNotch: 0, emergencyBrake: nextE });
         return;
@@ -124,7 +132,7 @@ export default function App() {
         setPlatformChoice(Number(k));
         return;
       }
-      if (telemetry?.driverOnPlatform) {
+      if (curTel?.driverOnPlatform) {
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
           setLookAngleRad((a) => Math.max(-Math.PI / 2, a - 0.22));
@@ -146,36 +154,37 @@ export default function App() {
       if (e.key === 'ArrowUp' || k === 'w') {
         e.preventDefault();
         const now = performance.now();
-        // Ramp power notch progressively while key is held
-        if (!e.repeat || now - lastThrottleStepMs.current > 120) {
+        if (!e.repeat || now - lastThrottleStepMs.current > 140) {
           lastThrottleStepMs.current = now;
-          const next = Math.min(8, input.throttleNotch + 1);
-          if (next !== input.throttleNotch) soundEngine.playNotchClick(380 + next * 25);
-          updateInput({ throttleNotch: next, brakeCommand: 0, emergencyBrake: false });
+          const next = Math.min(8, curInput.throttleNotch + 1);
+          if (next !== curInput.throttleNotch) {
+            soundEngine.playNotchClick(380 + next * 25);
+            updateInput({ throttleNotch: next, brakeCommand: 0, emergencyBrake: false });
+          }
         }
       } else if (e.key === 'ArrowDown' || k === 's') {
         e.preventDefault();
         if (!e.repeat) soundEngine.playBrakeHiss();
         updateInput({
           throttleNotch: 0,
-          brakeCommand: Math.min(1, Number((input.brakeCommand + 0.2).toFixed(2))),
+          brakeCommand: Math.min(1, Number((curInput.brakeCommand + 0.2).toFixed(2))),
         });
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         soundEngine.playNotchClick(480);
-        const curLane = telemetry?.playerLane ?? 0;
+        const curLane = curTel?.playerLane ?? 0;
         armLaneSwitch(Math.max(0, curLane - 1));
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         soundEngine.playNotchClick(480);
-        const curLane = telemetry?.playerLane ?? 0;
+        const curLane = curTel?.playerLane ?? 0;
         armLaneSwitch(Math.min(2, curLane + 1));
       } else if (e.key === ' ') {
         e.preventDefault();
-        const nextE = !input.emergencyBrake;
+        const nextE = !curInput.emergencyBrake;
         updateInput({ emergencyBrake: nextE, throttleNotch: 0 });
       } else if (k === 'x') {
-        updateInput({ sandActive: !input.sandActive });
+        updateInput({ sandActive: !curInput.sandActive });
       } else if (k === 'l' && !e.repeat) {
         setHeadlightOn((v) => !v);
       } else if (k === 'h' && !e.repeat) {
@@ -208,7 +217,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [input, telemetry?.driverOnPlatform, telemetry?.playerLane, updateInput, armLaneSwitch, awardHornBeforeCrossing, setPlatformChoice, openStationDoors, exitPlatformAndDepart, togglePause, reset]);
+  }, [updateInput, armLaneSwitch, awardHornBeforeCrossing, setPlatformChoice, openStationDoors, exitPlatformAndDepart, togglePause, reset]);
 
   const speedKmh = (telemetry?.train?.speedMs || 0) * 3.6;
   const maxEffort = input.pantographUp
@@ -297,6 +306,16 @@ export default function App() {
             onClick={() => setWeather(w)}
           >
             {w}
+          </button>
+        ))}
+        {['EASY', 'MEDIUM', 'HARD'].map((d) => (
+          <button
+            key={d}
+            type="button"
+            className={`hud-pill ${difficulty === d ? 'active' : ''}`}
+            onClick={() => setDifficulty(d)}
+          >
+            {d}
           </button>
         ))}
         <button type="button" className="hud-pill" onClick={reset}>

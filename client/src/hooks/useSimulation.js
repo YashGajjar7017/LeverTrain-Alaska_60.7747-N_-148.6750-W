@@ -88,6 +88,7 @@ export function useSimulation() {
     pantographUp: false,
   });
   const [weather, setWeatherState] = useState(WEATHER_CONDITIONS.DRY);
+  const [difficulty, setDifficultyState] = useState('MEDIUM'); // EASY | MEDIUM | HARD
   const [incidents, setIncidentsState] = useState([]);
   const [paused, setPausedState] = useState(false);
 
@@ -123,6 +124,7 @@ export function useSimulation() {
     lastReward: null,
     input: { throttleNotch: 0, brakeCommand: 0, emergencyBrake: false, sandActive: false, pantographUp: false },
     weather: WEATHER_CONDITIONS.DRY,
+    difficulty: 'MEDIUM',
     incidents: [],
     spadEvents: [],
     paused: false,
@@ -183,7 +185,8 @@ export function useSimulation() {
               (s) => sim.train.positionM >= s.startM && sim.train.positionM <= s.endM
             );
             const segLimitMs = curSeg?.speedLimitMs ?? 38.89;
-            const isOverLimit = sim.train.speedMs > segLimitMs + 1.5;
+            const toleranceMs = sim.difficulty === 'EASY' ? 3.5 : sim.difficulty === 'HARD' ? 0.5 : 1.5;
+            const isOverLimit = sim.train.speedMs > segLimitMs + toleranceMs;
 
             if (isOverLimit) {
               sim.overspeedTimerS = Math.max(0, sim.overspeedTimerS - DT);
@@ -632,6 +635,16 @@ export function useSimulation() {
     }
   }, []);
 
+  const setDifficulty = useCallback((nextDiff) => {
+    setDifficultyState(nextDiff);
+    if (hasElectronIPC()) {
+      window.signallockIPC.setDifficulty(nextDiff);
+    } else {
+      localRef.current.difficulty = nextDiff;
+      localRef.current.stationTimeRemainingS = nextDiff === 'EASY' ? 110 : nextDiff === 'HARD' ? 70 : 90;
+    }
+  }, []);
+
   const toggleIncident = useCallback((type, blockId) => {
     setIncidentsState((prev) => {
       const exists = prev.some((i) => i.type === type && i.blockId === blockId);
@@ -706,6 +719,7 @@ export function useSimulation() {
     telemetry,
     input,
     weather,
+    difficulty,
     incidents,
     paused,
     isElectron: hasElectronIPC(),
@@ -717,6 +731,7 @@ export function useSimulation() {
     exitPlatformAndDepart,
     acknowledgeRedSignal,
     setWeather,
+    setDifficulty,
     toggleIncident,
     togglePause,
     reset,
