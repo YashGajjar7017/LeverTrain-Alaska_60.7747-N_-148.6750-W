@@ -320,7 +320,7 @@ export function useSimulation() {
                 if (!ov.hornPlayed && ov.expressPosM >= sim.train.positionM - 70) {
                   ov.hornPlayed = true;
                 }
-                if (ov.countdownS <= 0 && ov.expressPosM > sim.train.positionM + 140) {
+                if (ov.countdownS <= 0) {
                   ov.active = false;
                   ov.stage = 'DONE';
                   const mergeStart = sim.train.positionM;

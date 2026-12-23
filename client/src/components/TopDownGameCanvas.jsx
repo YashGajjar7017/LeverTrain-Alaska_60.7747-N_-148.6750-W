@@ -819,7 +819,7 @@ export default function TopDownGameCanvas({ telemetry, headlightOn, hornActive }
 
         ctx.fillStyle = '#f8fafc';
         ctx.font = 'bold 10px monospace';
-        ctx.fillText(`${sig.signalId} [${sig.aspect}]`, poleBaseX - 115, sy + 4);
+        ctx.fillText(`${sig.signalId} [${sig.aspect}]`, poleBaseX - 126, sy + 4);
       });
 
       // 9. AI Trains

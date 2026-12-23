@@ -289,13 +289,16 @@ export default function App() {
       {/* Ultra-Clean Top-Left HUD (extra controls moved to Settings modal) */}
       <div className="hud-top-left">
         <span className="hud-title">SignalLock</span>
-        <span className="hud-pill active" style={{ borderColor: '#22c55e', color: '#86efac' }}>
+        <span className="hud-pill enabled" style={{ background: '#4ade80', borderColor: '#86efac' }}>
           SCORE: {score} • 🏆 {trophies}
         </span>
         <span className="hud-pill">{laneLabel}</span>
+        {input.pantographUp && <span className="hud-pill enabled">PANTOGRAPH UP (+25%)</span>}
+        {input.autoThrottle && <span className="hud-pill enabled">AUTO CRUISE</span>}
+        {emergencyActive && <span className="hud-pill enabled-warn">E-BRAKE ON</span>}
         <button
           type="button"
-          className={`hud-pill ${settingsOpen ? 'active' : ''}`}
+          className={`hud-pill ${settingsOpen ? 'enabled' : ''}`}
           onClick={() => setSettingsOpen((o) => !o)}
         >
           ⚙ SETTINGS
@@ -587,14 +590,14 @@ export default function App() {
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
             <button
               type="button"
-              className={`hud-pill ${input.autoThrottle ? 'active' : ''}`}
+              className={`hud-pill ${input.autoThrottle ? 'enabled' : ''}`}
               onClick={() => updateInput({ autoThrottle: !input.autoThrottle })}
             >
               {input.autoThrottle ? 'AUTO CRUISE: ON (T)' : 'AUTO CRUISE: OFF (T)'}
             </button>
             <button
               type="button"
-              className={`hud-pill ${input.pantographUp ? 'active' : ''}`}
+              className={`hud-pill ${input.pantographUp ? 'enabled' : ''}`}
               onClick={() => updateInput({ pantographUp: !input.pantographUp })}
             >
               {input.pantographUp ? 'ELECTRIC +25% (P)' : 'DIESEL (P)'}

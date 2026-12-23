@@ -281,7 +281,7 @@ function tick() {
             if (!priorityOvertake.hornPlayed && priorityOvertake.expressPosM >= trainState.positionM - 70) {
               priorityOvertake.hornPlayed = true;
             }
-            if (priorityOvertake.countdownS <= 0 && priorityOvertake.expressPosM > trainState.positionM + 140) {
+            if (priorityOvertake.countdownS <= 0) {
               priorityOvertake.active = false;
               priorityOvertake.stage = 'DONE';
               const mergeStart = trainState.positionM;

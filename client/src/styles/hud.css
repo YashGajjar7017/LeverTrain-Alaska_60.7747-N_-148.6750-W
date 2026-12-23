@@ -83,6 +83,21 @@ body,
   color: #fff;
 }
 
+/* High-contrast enabled pill with dark text */
+.hud-pill.enabled {
+  background: #38bdf8;
+  border-color: #bae6fd;
+  color: #090d16;
+  font-weight: 800;
+}
+
+.hud-pill.enabled-warn {
+  background: #ef4444;
+  border-color: #fecaca;
+  color: #090d16;
+  font-weight: 800;
+}
+
 /* Top-right next signal & distance */
 .hud-top-right {
   position: absolute;
@@ -203,13 +218,13 @@ body,
 
 .hud-track-bar {
   position: absolute;
-  top: 14px;
+  top: 56px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 12px;
+  padding: 6px 12px;
   background: var(--glass-bg);
   backdrop-filter: blur(10px);
   border: 1px solid var(--glass-border);
